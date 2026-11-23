@@ -1,7 +1,12 @@
-import os, json, sqlite3, secrets, hashlib, time, random, itertools, io, zipfile, math
+import sys, os, json, sqlite3, secrets, hashlib, time, random, itertools, io, zipfile, math
+from errno import EADDRINUSE
+from decimal import Decimal
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from xml.sax.saxutils import escape
+
+if __name__ == '__main__':
+ sys.modules['app'] = sys.modules[__name__]
 
 DB=os.environ.get('TAB_DB','tab.sqlite3')
 SETUP_API_VERSION=4
@@ -18,9 +23,11 @@ def ensure_club_emojis(t):
    mapping[club]=random.choice(available or CLUB_EMOJIS); changed=True
  return changed
 
+POSITIONS['LD'] = ['Бірінші спикер','Екінші спикер']
+
 def connect():
  from database import database_url
- url=database_url()
+ url=database_url() if os.environ.get('VERCEL') else None
  if url:
   from database import PostgresConnection
   return PostgresConnection(url)
@@ -126,15 +133,19 @@ def ready(t):
  require(t['format']!='APF' or len(t['teams'])%2==0 or t.get('allow_bye'),'Тақ құрам үшін автожеңісті растаңыз')
  require(len(t['judges'])>=minimum(t),'Төрешілер жеткіліксіз')
 def complete(r): return set(r['results'])==({str(i) for i in range(len(r['rooms']))}|({'bye'} if r['bye'] is not None else set()))
-def export(t):
+def export(t, qualification_only=False):
  teams,speakers=rankings(t); rounds=t['count']
  sheets=[('Фракциялар рейтингі',[['Орын','Фракция']+[f'{i+1}-раунд: нәтиже / балл' for i in range(rounds)]+['Командалық ұпай','Спикерлік балл']]+[[x['place'],x['name']]+[f"{v['rank']} / {v['score']}" if v else '' for v in x['cells']]+[x['points'],x['total']] for x in teams]),('Спикерлер рейтингі',[['Орын','Аты-жөні','Фракция']+[f'{i+1}-раунд' for i in range(rounds)]+['Жалпы балл']]+[[x['place'],x['name'],x['team']]+x['cells']+[x['total']] for x in speakers])]
+ if t.get('postseason',{}).get('direct'): sheets=[]
+ if not qualification_only:
+  from playoff import workbook_sheets
+  sheets.extend(workbook_sheets(t))
  out=io.BytesIO()
  with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
-  z.writestr('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+''.join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in (1,2))+'</Types>')
+  z.writestr('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+''.join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(1,len(sheets)+1))+'</Types>')
   z.writestr('_rels/.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
   z.writestr('xl/workbook.xml','<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+''.join(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>' for i,(name,_) in enumerate(sheets,1))+'</sheets></workbook>')
-  z.writestr('xl/_rels/workbook.xml.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+''.join(f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in (1,2))+'</Relationships>')
+  z.writestr('xl/_rels/workbook.xml.rels','<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+''.join(f'<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in range(1,len(sheets)+1))+'</Relationships>')
   for i,(_,rows) in enumerate(sheets,1):
    xml=[]
    for row in rows:
@@ -148,10 +159,25 @@ def score_limits(t,d):
  require(0<=low<high,'Минимум балл нөлден кем емес және максимум баллдан кіші болуы керек')
  return {'score_min':low,'score_max':high}
 
+def random_score_bounds(t):
+ low = Decimal(str(t.get('score_min', 0)))
+ high = Decimal(str(t.get('score_max', 100)))
+ first, last = math.floor(low), math.floor(high)
+ first += Decimal(f'{first}.01') < low
+ last -= Decimal(f'{last}.01') > high
+ require(first <= last, 'Балл аралығында .01-мен аяқталатын мән жоқ')
+ return first, last
+
+def random_speaker_score(bounds):
+ score = f'{random.randint(*bounds)}.01'
+ value = float(score)
+ require(str(value) == score, '.01 дәлдігін сақтау үшін балл шектерін азайтыңыз')
+ return value
+
 def mutate(t,action,d):
  if action=='settings':
   require(t['status']=='setup','Баптау аяқталған')
-  require(str(d.get('name','')).strip() and d.get('format') in POSITIONS,'Атау мен форматты енгізіңіз')
+  require(str(d.get('name','')).strip() and d.get('format') in ('APF','BPF'),'Атау мен форматты енгізіңіз')
   require(type(d.get('count'))==int and 1<=d['count']<=30,'Раунд саны: 1–30')
   high=d.get('high') or 'none'
   require(high in ['none','previous','all'],'High/Low режимі қате')
@@ -173,7 +199,7 @@ def mutate(t,action,d):
   step=int(d['step']); require(0<=step<=4 and step==t['step'],'Қадам қате')
   if step==0:
    t.update(score_limits(t,d))
-   require(d['name'].strip() and d['format'] in POSITIONS,'Атау мен форматты енгізіңіз'); t.update(name=d['name'].strip(),format=d['format'],playoff=bool(d.get('playoff')))
+   require(d['name'].strip() and d['format'] in ('APF','BPF'),'Атау мен форматты енгізіңіз'); t.update(name=d['name'].strip(),format=d['format'],playoff=bool(d.get('playoff')))
   elif step==1: require(isinstance(d['count'],int) and 1<=d['count']<=30,'Раунд саны: 1–30'); t['count']=d['count']
   elif step==2:
    require(len(t['teams'])>=2,'Кемінде екі фракция қажет'); require(t['format']!='BPF' or (len(t['teams'])>=4 and len(t['teams'])%4==0),'БПФ құрамы төртке бөлінуі керек'); t['allow_bye']=bool(d.get('allow_bye')); require(t['format']!='APF' or len(t['teams'])%2==0 or t['allow_bye'],'Автожеңісті растаңыз')
@@ -210,6 +236,9 @@ def mutate(t,action,d):
   require(str(d.get('name','')).strip(),'Төрешінің атын енгізіңіз'); jid=d.get('id') or secrets.randbelow(10**12); t['judges']=[dict(x,name=d['name'].strip()) if x['id']==jid else x for x in t['judges']]
   if not any(x['id']==jid for x in t['judges']): t['judges'].append({'id':jid,'name':d['name'].strip()})
  elif action=='delete_judge':
+  require(not any(d['id'] in room['judges'] for section in t.get('postseason',{}).get('sections',{}).values()
+                  for stage in section['rounds'] if not stage['confirmed'] for room in stage['rooms']),
+          'Алдымен төрешіні плей-офф румынан босатыңыз')
   require(t['status']=='setup' or len(t['judges'])-1>=minimum(t),'Төреші саны минимумнан төмен болады'); t['judges']=[x for x in t['judges'] if x['id']!=d['id']]
   for r in t['rounds']:
    if not r['confirmed']:
@@ -227,10 +256,30 @@ def mutate(t,action,d):
   r=t['rounds'][-1]; require(r['confirmed'] and d['number']==r['number'] and t['status']=='active','Раунд нәтижесін өзгертуге болмайды'); key=str(d['room']); require(key in {str(i) for i in range(len(r['rooms']))} or (key=='bye' and r['bye'] is not None),'Рум табылмады'); ids=[r['bye']] if key=='bye' else r['rooms'][int(key)]['teams']; values=d['values']; require(set(values)==set(map(str,ids)),'Фракциялар сәйкес емес')
   ranks=[]
   for v in values.values():
+   if t.get('playoff_result'):
+    require(type(v.get('rank')) is int,'Рангті таңдаңыз')
+    ranks.append(v['rank'])
+    continue
    require(isinstance(v.get('scores'),list) and len(v['scores'])==2 and all(type(s) in (int,float) and math.isfinite(s) and s>=0 for s in v['scores']),'Спикер балдарын санмен енгізіңіз'); require(type(v.get('rank'))==int,'Рангті таңдаңыз'); ranks.append(v['rank'])
    low=t.get('score_min',0); high=t.get('score_max',float('inf'))
    require(all(low<=s<=high for s in v['scores']),f'Спикер балдары {low}–{high} аралығында болуы керек')
-  require(ranks==[1] if key=='bye' else sorted(ranks)==([1,2] if t['format']=='APF' else [1,2,3,4]),'Жеңімпазды таңдаңыз немесе 1–4 рангтерін қайталамай енгізіңіз'); r['results'][key]=values
+  require(ranks==[1] if key=='bye' else sorted(ranks)==([1,2] if t['format']!='BPF' else [1,2,3,4]),'Жеңімпазды таңдаңыз немесе 1–4 рангтерін қайталамай енгізіңіз'); r['results'][key]={id_:dict(rank=v['rank']) for id_,v in values.items()} if t.get('playoff_result') else values
+ elif action=='random_results':
+  require(t['status']=='active' and t['rounds'],'Белсенді раунд жоқ')
+  r=t['rounds'][-1]
+  require(r['confirmed'] and d['number']==r['number'],'Жеребені растаңыз немесе бетті жаңартыңыз')
+  groups={str(i):room['teams'] for i,room in enumerate(r['rooms'])}
+  if r['bye'] is not None: groups['bye']=[r['bye']]
+  pending = {key: ids for key, ids in groups.items() if key not in r['results']}
+  bounds = random_score_bounds(t) if pending and not t.get('playoff_result') else None
+  for key,ids in pending.items():
+   ranks=random.sample(range(1,len(ids)+1),len(ids))
+   values={str(i):dict(rank=rank) for i,rank in zip(ids,ranks)}
+   if bounds is not None:
+    for value in values.values():
+     value['scores']=[random_speaker_score(bounds) for _ in range(2)]
+   mutate(t,'result',dict(number=r['number'],room=key,values=values))
+  return len(pending)
  elif action=='next':
   require(t['status']=='active','Іріктеу аяқталған')
   r=t['rounds'][-1]; require(d['number']==r['number'],'Келесі раунд бұрын жасалған'); require(r['confirmed'] and complete(r),'Барлық нәтижені сақтаңыз')
@@ -251,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
   self.end_headers(); self.wfile.write(data)
  def do_GET(self):
   if self.path.startswith('/api/'): return self.api()
-  path={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/cat-icon.svg':'cat-icon.svg','/debate-cat.svg':'debate-cat.svg','/debate-pattern.svg':'debate-pattern.svg'}.get(self.path)
+  path={'/':'index.html','/app.js':'app.js','/playoff.js':'playoff.js','/style.css':'style.css','/cat-icon.svg':'cat-icon.svg','/debate-cat.svg':'debate-cat.svg','/debate-pattern.svg':'debate-pattern.svg'}.get(self.path)
   if not path: return self.send(404,b'Not found','text/plain')
   with open(os.path.join(os.path.dirname(__file__),'static',path),'rb') as f: self.send(200,f.read(),{'html':'text/html; charset=utf-8','js':'text/javascript; charset=utf-8','css':'text/css; charset=utf-8','svg':'image/svg+xml'}[path.split('.')[-1]])
  def do_POST(self): self.api()
@@ -282,17 +331,32 @@ class Handler(BaseHTTPRequestHandler):
    require(self.command=='POST','POST қажет')
    if action=='logout': c.execute('DELETE FROM sessions WHERE token=?',(token,)); c.commit(); return self.send(200,{'ok':True},cookie='session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict')
    if action=='create':
-    require(t is None,'Аккаунтта турнир бар'); t={'name':'','format':'APF','status':'setup','step':0,'count':3,'teams':[],'judges':[],'rounds':[],'high':'none','high_rounds':[],'playoff':False,'club_emojis':{},'revision':0}; c.execute('INSERT INTO tournaments VALUES (?,?)',(uid,json.dumps(t)))
+    require(t is None,'Аккаунтта турнир бар'); t={'name':'','format':'APF','status':'setup','step':0,'count':3,'teams':[],'judges':[],'rounds':[],'high':'none','high_rounds':[],'playoff':False,'club_emojis':{},'revision':0}; require(d.get('mode','qualification') in ('qualification','playoff'),'Турнир түрін таңдаңыз')
+    if d.get('mode')=='playoff':
+     from playoff import open_playoff
+     open_playoff(t,direct=True)
+    c.execute('INSERT INTO tournaments VALUES (?,?)',(uid,json.dumps(t)))
    else:
     require(t is not None,'Турнир жоқ'); require(d.get('revision')==t['revision'],'Деректер өзгерген. Бетті жаңартып, қайталаңыз.')
+    if action=='ratings_export':
+     require(t['status']=='results','Іріктеу аяқталмаған')
+     binary=export(t,True); c.commit()
+     return self.send(200,{'file':__import__('base64').b64encode(binary).decode()})
     if action in ['export','finish']:
-     require(verify(str(d.get('password','')),user['password']),'Пароль қате'); require(t['status']=='results' and complete(t['rounds'][-1]),'Турнир аяқтауға дайын емес')
+     require(verify(str(d.get('password','')),user['password']),'Пароль қате')
+     from playoff import finish_ready
+     require(finish_ready(t),'Турнир аяқтауға дайын емес')
      if action=='export':
       binary=export(t); t['export_token']=secrets.token_urlsafe(24); t['revision']+=1; c.execute('UPDATE tournaments SET data=? WHERE user=?',(json.dumps(t),uid)); c.commit()
       return self.send(200,{'file':__import__('base64').b64encode(binary).decode(),'token':t['export_token'],'revision':t['revision']})
      require(t.get('export_token') and d.get('token')==t['export_token'],'Алдымен Excel файлын жүктеңіз'); c.execute('DELETE FROM tournaments WHERE user=?',(uid,)); c.commit(); return self.send(200,{'ok':True})
-    mutate(t,action,d); t['revision']+=1; c.execute('UPDATE tournaments SET data=? WHERE user=?',(json.dumps(t),uid))
-   c.commit(); self.send(200,{'ok':True})
+    if action.startswith('po_'):
+     from playoff import operate
+     result=operate(t,action,d)
+    else: result=mutate(t,action,d)
+    t.pop('export_token',None)
+    t['revision']+=1; c.execute('UPDATE tournaments SET data=? WHERE user=?',(json.dumps(t),uid))
+   c.commit(); self.send(200,{'ok':True,'revision':t['revision'],**({'filled':result} if action in ('random_results','po_random_results') else {})})
   except (ValueError,KeyError,IndexError,TypeError) as e:
    if c: c.rollback()
    self.send(400,{'error':str(e)})
@@ -302,4 +366,17 @@ class Handler(BaseHTTPRequestHandler):
   finally:
    if c: c.close()
 if __name__=='__main__':
- connect().close(); print('Сайт: http://127.0.0.1:8000'); ThreadingHTTPServer(('127.0.0.1',int(os.environ.get('PORT',8000))),Handler).serve_forever()
+ port = int(os.environ.get('PORT', 8000))
+ try:
+  server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+ except OSError as error:
+  if error.errno != EADDRINUSE:
+   raise
+  sys.exit(f'{port} порты бос емес. Алдыңғы серверді тоқтатыңыз немесе PORT арқылы басқа порт таңдаңыз.')
+ with server:
+  connect().close()
+  print(f'Сайт: http://127.0.0.1:{server.server_port}', flush=True)
+  try:
+   server.serve_forever()
+  except KeyboardInterrupt:
+   pass

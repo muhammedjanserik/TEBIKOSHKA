@@ -4,10 +4,10 @@ Start a separate server first:
 Requires Playwright and installed Google Chrome; run: python tests/browser_check.py.
 Does not open the production database or use existing accounts.
 """
-import time,json
+import os,time,json
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-out=Path(__file__).resolve().parents[1]/'artifacts';out.mkdir(exist_ok=True);base='http://127.0.0.1:8018'
+out=Path(__file__).resolve().parents[1]/'artifacts';out.mkdir(exist_ok=True);base=os.environ.get('TEBIKOSHKA_TEST_URL','http://127.0.0.1:8018')
 with sync_playwright() as p:
  b=p.chromium.launch(executable_path='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless=True)
  errors=[]
@@ -28,11 +28,12 @@ with sync_playwright() as p:
  # Named confirmation: cancellation preserves the team, confirmation removes it.
  messages=[]
  def cancel(d):messages.append(d.message);d.dismiss()
- page.once('dialog',cancel);page.get_by_role('button',name='Жою',exact=True).last.click();assert page.locator('.teamlist>.card').count()==49;assert page.get_by_role('button',name='Келесі қадам →',exact=True).is_disabled()
+ page.once('dialog',cancel);page.get_by_role('button',name='Жою',exact=True).last.click();assert page.locator('.teamlist>.card').count()==49;assert page.locator('#setup-next').is_disabled()
  assert 'Фракция 49' in messages[0]
  page.once('dialog',lambda d:d.accept());page.get_by_role('button',name='Жою',exact=True).last.click();page.wait_for_function('t.teams.length===48')
- assert page.locator('.teamlist>.card').count()==48;assert page.get_by_role('button',name='Келесі қадам →',exact=True).is_enabled()
- assert not page.locator('.warning').count()
+ assert page.locator('.teamlist>.card').count()==48
+ assert 'төреші' in page.locator('#registration-summary .warning').inner_text()
+ assert page.locator('#registration-summary .warning').count()==1
  page.get_by_role('button',name='Фракция қосу',exact=True).click()
  club=page.locator('[name=club]');club.focus();assert club.get_attribute('aria-controls')=='club-options';assert page.locator('#club-options [role=option]').count()==1
  club.fill('Сынақ');club.press('ArrowDown');page.keyboard.press('Enter');assert club.input_value()=='Сынақ клубы'
@@ -40,35 +41,47 @@ with sync_playwright() as p:
  assert page.locator('.club-suggestions').count()==1
  for name in ['name','speaker1','speaker2']:assert page.locator(f'dialog [name={name}]').get_attribute('autocomplete')=='off'
  page.locator('dialog > button').click()
- page.get_by_role('button',name='Келесі қадам →',exact=True).click();page.get_by_role('heading',name='High/Low',exact=True).wait_for()
- api('setup',{'step':3,'high':'none'})
  for i in range(32):api('judge',{'name':f'Төреші {i+1}'})
- api('setup',{'step':4});api('start');page.reload();page.locator('.room').first.wait_for()
+ page.reload();page.locator('#setup-next').click()
+ page.get_by_role('button',name='Турнирді бастау',exact=True).click()
+ page.locator('.room').first.wait_for()
  assert page.locator('.room').count()==12
  page.get_by_role('button',name='Төреші қосу',exact=True).last.click();page.locator('dialog input').focus()
  assert page.locator('dialog input').get_attribute('autocomplete')=='off';assert page.locator('dialog input').get_attribute('list') is None
  page.locator('dialog > button').click()
  def wait_draft():page.wait_for_function('!draftPending');page.wait_for_timeout(80)
  # Real pointer drag; move several times to activate Chrome HTML drag events.
- def drag_to_room(ri):
+ def drag_to_room(ri, expected=1):
   target=page.locator(f'[data-room="{ri}"]');target.scroll_into_view_if_needed()
   source=page.locator('.free-judges .card').first;source.scroll_into_view_if_needed()
   sb=source.bounding_box();tb=target.bounding_box()
   sx=sb['x']+sb['width']/2;sy=sb['y']+sb['height']/2
   tx=tb['x']+tb['width']/2;ty=tb['y']+min(tb['height']/2,70)
   page.mouse.move(sx,sy);page.mouse.down();page.mouse.move(sx-15,sy+3,steps=5);page.mouse.move(tx,ty,steps=15);page.mouse.move(tx+2,ty+2);page.mouse.up()
-  page.wait_for_function(f't.rounds.at(-1).rooms[{ri}].judges.length===1');wait_draft()
+  page.wait_for_function(f't.rounds.at(-1).rooms[{ri}].judges.length==={expected}');wait_draft()
  drag_to_room(0)
  page.locator('[data-room="11"]').scroll_into_view_if_needed()
  box=page.locator('.judges-sidebar').bounding_box();assert box['y']>=0 and box['y']+box['height']<=901,box
  assert page.locator('.free-judges').evaluate('(e)=>e.scrollHeight>e.clientHeight')
  drag_to_room(11)
- # Multiple judges, release and pick from both top and bottom rooms.
+ # The picker is available only while the room is empty.
  for ri in [0,11]:
-  page.locator(f'[data-room="{ri}"] .assign-judge').click();page.locator('[data-judge]').first.click();page.wait_for_function('!document.querySelector("dialog").open');wait_draft()
-  assert page.locator(f'[data-room="{ri}"] .card').count()==2
-  page.locator(f'[data-room="{ri}"] button').filter(has_text='Босату').first.click();wait_draft()
-  assert page.locator(f'[data-room="{ri}"] .card').count()==1
+  room=page.locator(f'[data-room="{ri}"]')
+  picker=room.get_by_role('button',name='Төреші таңдау',exact=True)
+  release=room.get_by_role('button',name='Босату',exact=True)
+  assert picker.count()==0
+  release.click();wait_draft()
+  picker.click();page.locator('[data-judge]').first.click()
+  page.wait_for_function('!document.querySelector("dialog").open');wait_draft()
+  assert room.locator('.card').count()==1 and picker.count()==0
+  drag_to_room(ri,expected=2)
+  page.reload();room.locator('.card').last.wait_for()
+  assert room.locator('.card').count()==2 and picker.count()==0
+  release.first.click();wait_draft()
+  assert room.locator('.card').count()==1 and picker.count()==0
+  release.click();wait_draft()
+  assert picker.is_visible()
+  page.reload();picker.wait_for()
  page.screenshot(path=str(out/'draw-bottom-desktop.png'),full_page=False)
  page.set_viewport_size({'width':390,'height':844});page.locator('[data-room="1"] .assign-judge').click();page.locator('[data-judge]').first.click();page.wait_for_function('!document.querySelector("dialog").open');wait_draft()
  assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
