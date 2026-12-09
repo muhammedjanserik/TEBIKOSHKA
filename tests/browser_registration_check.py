@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as tmp:
    b=p.chromium.launch(executable_path='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless=True)
    page=b.new_page();errors=[];network=[];
    def capture(r):
-    if '/api/' in r.url and r.request.method=='POST' and r.url.rsplit('/',1)[-1] in ['settings','setup_back','finish_registration','start']:
+    if '/api/' in r.url and r.request.method=='POST' and r.url.rsplit('/',1)[-1] in ['settings','setup_navigate','finish_registration','start']:
      network.append(dict(method=r.request.method,url=r.url,payload=r.request.post_data_json,status=r.status,response=r.json()))
    page.on('response',capture);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
    page.goto(base);page.locator('#toggle').click()
@@ -35,9 +35,9 @@ with tempfile.TemporaryDirectory() as tmp:
    for i in range(10):api('judge',{'name':f'J{i}'})
    api('team',dict(name='T48',speaker1='A',speaker2='B'));page.reload()
    page.get_by_text('Тағы 1 төреші қажет',exact=True).wait_for();assert page.locator('#setup-next').is_disabled()
-   page.get_by_role('button',name='Төреші қосу',exact=True).click();page.locator('dialog input').fill('J12');page.locator('#judge button').click();page.wait_for_function('t.judges.length===12')
+   page.get_by_role('button',name='Төреші қосу',exact=True).click();page.locator('dialog [name=name]').fill('J12');page.locator('#judge button:not([type])').click();page.wait_for_function('t.judges.length===12')
    assert page.locator('#setup-next').is_enabled();page.locator('#setup-next').click();page.get_by_role('heading',name='Турнирді бастау',exact=True).wait_for()
-   page.reload();assert page.locator('#setup-next').inner_text()=='Турнирді бастау'
+   page.reload();assert page.locator('#setup-next').inner_text()=='Бірінші раундты бастау'
    # Exercise both Back buttons as real UI requests, then save an empty High/Low selection.
    page.locator('#back').click();page.locator('#teams-tab').wait_for();page.locator('#back').click();page.locator('[name=count]').wait_for()
    page.locator('[name=high]').select_option('previous');page.locator('[name=high_rounds]').uncheck();page.locator('#setup-next').click();page.locator('#teams-tab').wait_for()
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as tmp:
    page.locator('#setup-next').click();page.get_by_role('heading',name='Турнирді бастау',exact=True).wait_for();page.locator('#setup-next').click();page.locator('.room').first.wait_for()
    current=page.request.get(base+'/api/state').json()['tournament'];assert len(current['rounds'][0]['rooms'])==1 and current['rounds'][0]['bye'] is not None
    assert all(x['status']==200 for x in network),network
-   assert {x['url'].rsplit('/',1)[-1] for x in network}>={'settings','setup_back','finish_registration','start'}
+   assert {x['url'].rsplit('/',1)[-1] for x in network}>={'settings','setup_navigate','finish_registration','start'}
    message=page.evaluate("""async()=>{const version=state.setup_api_version;delete state.setup_api_version;try{await api('settings',{});return ''}catch(e){return e.message}finally{state.setup_api_version=version}}""")
    assert 'қайта іске қосып' in message
    out=os.path.join(os.path.dirname(os.path.dirname(__file__)),'artifacts','registration-network.json')

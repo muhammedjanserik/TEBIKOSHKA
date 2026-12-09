@@ -27,7 +27,8 @@ def open_playoff(t, direct=False):
         'teams': [deepcopy(by_id[row['id']]) for row in teams],
         'speakers': [
             dict(id=i, name=row['name'], club=by_id[row['team_id']]['club'],
-                 clashes=by_id[row['team_id']].get('clashes', ''), speakers=[])
+                 clashes=by_id[row['team_id']].get('clashes', ''), speakers=[],
+                 faction_id=row['team_id'], faction_name=row['team'])
             for i, row in enumerate(speakers, 1)
         ],
         'sections': {},
@@ -121,7 +122,7 @@ def edit_registration(t, p, action, data):
     if is_ld:
         name = data['name'].strip()
         require(name, 'Спикердің атын енгізіңіз')
-        item = dict(id=data.get('id') or max((x['id'] for x in rows), default=0) + 1,
+        item = dict(existing[0] if existing else {}, id=data.get('id') or max((x['id'] for x in rows), default=0) + 1,
                     name=name, club=data.get('club', '').strip(),
                     clashes=data.get('clashes', '').strip(), speakers=[])
     else:

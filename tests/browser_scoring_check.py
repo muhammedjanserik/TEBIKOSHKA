@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('[name=count]').fill('2')
             page.locator('[name=score_min]').fill('25')
             page.locator('[name=score_max]').fill('25')
-            assert not page.locator('#setup').evaluate('(f)=>f.checkValidity()')
+            assert page.locator('#setup').evaluate('(f)=>f.checkValidity()')
             page.locator('[name=score_min]').fill('30')
             assert not page.locator('#setup').evaluate('(f)=>f.checkValidity()')
             page.locator('[name=score_min]').fill('20')
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as tmp:
             api('confirm', number=1, rooms=rooms)
             page.reload()
             page.locator('tr.clickable').click()
-            fields = page.locator('#result input[type=number]')
+            fields = page.locator('#result input[inputmode=decimal]')
             assert fields.count() == 4
             assert all(v == '' for v in fields.evaluate_all('(xs)=>xs.map(x=>x.value)'))
             page.locator('[name=winner]').select_option(index=1)
@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory() as tmp:
             page.locator('#result button:not([type])').click()
             page.wait_for_function('!document.querySelector("dialog").open')
             page.locator('tr.clickable').click()
-            assert '25' in page.locator('#result input[type=number]').evaluate_all('(xs)=>xs.map(x=>x.value)')
+            assert '25' in page.locator('#result input[inputmode=decimal]').evaluate_all('(xs)=>xs.map(x=>x.value)')
             page.get_by_role('button', name='Жабу', exact=True).click()
             api('next', number=1)
             t = state()
@@ -91,9 +91,8 @@ with tempfile.TemporaryDirectory() as tmp:
             api('confirm', number=2, rooms=rooms)
             page.reload()
             page.locator('tr.clickable').click()
-            assert all(v == '' for v in page.locator('#result input[type=number]').evaluate_all('(xs)=>xs.map(x=>x.value)'))
-            assert page.locator('#result input[type=number]').first.get_attribute('min') == '20'
-            assert page.locator('#result input[type=number]').first.get_attribute('max') == '25'
+            assert all(v == '' for v in page.locator('#result input[inputmode=decimal]').evaluate_all('(xs)=>xs.map(x=>x.value)'))
+            assert '20–25' in page.locator('dialog').inner_text()
             page.set_viewport_size(dict(width=390, height=844))
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             assert not errors, errors

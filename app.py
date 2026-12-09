@@ -1,6 +1,9 @@
+import base64
+import re
+import unicodedata
 import sys, os, json, sqlite3, secrets, hashlib, time, random, itertools, io, zipfile, math
 from errno import EADDRINUSE
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from xml.sax.saxutils import escape
@@ -9,7 +12,7 @@ if __name__ == '__main__':
  sys.modules['app'] = sys.modules[__name__]
 
 DB=os.environ.get('TAB_DB','tab.sqlite3')
-SETUP_API_VERSION=4
+SETUP_API_VERSION=6
 POSITIONS={'APF':['Үкімет','Оппозиция'],'BPF':['Ашушы үкімет','Ашушы оппозиция','Жабушы үкімет','Жабушы оппозиция']}
 CLUB_EMOJIS=('🐾','🐱','🦊','🐼','🐯','🦁','🐸','🐨','🐧','🦉','🦋','🐝','🐙','🐳','🦄','🐢','🦀','🦜','🐬','🦔','🌻','🌵','🍀','🍄','🌈','⭐','🔥','⚡','🌙','🍒','🍋','🍉','🥑','🎯','🎨','🎸','🚀','🧩','💎','🏆','🎈','🪁','🦚','🦩','🦦','🦥','🐿️','🦌','🐲','🌸','🌊','🪐','🍓','🥝','🍊','🎲','🎭','🎺','⛵','🏔️','🪷','🍍','🦕','🦈')
 def ensure_club_emojis(t):
@@ -52,28 +55,65 @@ def history(t):
    for i,a in enumerate(room['teams']): pos[a][i]+=1
    for a,b in itertools.combinations(sorted(room['teams']),2): pairs[a,b]=pairs.get((a,b),0)+1
  return pos,pairs,byes
+def speaker_at(slot, number):
+ return next(i for i in range(len(slot)-1, -1, -1) if slot[i]['from'] <= number)
+
+def score_cents(score):
+ return int((Decimal(str(score))*100).to_integral_value(rounding=ROUND_HALF_UP))
+
+def score_number(cents):
+ return cents//100 if cents%100==0 else cents/100
+
+def result_score(value,previous,low,high):
+ require(type(value) in (int,float,str),'Спикер балдарын санмен енгізіңіз')
+ raw=str(value).strip()
+ require(re.fullmatch(r'[0-9]+(?:[.,][0-9]+)?',raw),'Спикер балдарын санмен енгізіңіз')
+ decimal=Decimal(raw.replace(',','.'))
+ require(decimal.as_tuple().exponent>=-2,'Баллда ең көбі екі ондық таңба болуы керек')
+ if previous is not None and decimal==Decimal(score_cents(previous))/100:
+  return previous
+ require(decimal>=Decimal(str(low)) and (high is None or decimal<=Decimal(str(high))),
+         f'Спикер балдары {low}–{high if high is not None else "шектеусіз"} аралығында болуы керек')
+ result=score_number(score_cents(decimal))
+ require(Decimal(str(result))==decimal,'Баллды дәл сақтау үшін кішірек мән енгізіңіз')
+ return result
+
 def rankings(t):
  teams=[]; speakers=[]
+ count=t.get('count',len(t['rounds']))
  for team in t['teams']:
-  cells=[]; scores=[[],[]]; points=0
-  for r in t['rounds']:
-   result=next((v for v in r['results'].values() if str(team['id']) in v),None)
-   v=result.get(str(team['id'])) if result else None
-   if v:
-    p=(1 if v['rank']==1 else 0) if t['format']=='APF' else 4-v['rank']; points+=p
-    cells.append({'rank':v['rank'],'score':sum(v['scores']),'bye':r.get('bye')==team['id']})
-    for i in range(2): scores[i].append(v['scores'][i])
-   else:
+  cells=[]; points=0
+  slots=team.get('roster') or [[{'name':name,'from':1}] for name in team['speakers']]
+  individual=[[{'name':person['name'],'team':team['name'],'team_id':team['id'],
+                'cells':[None]*count,'total':0} for person in slot] for slot in slots]
+  for number,r in enumerate(t['rounds'],1):
+   v=next((group[str(team['id'])] for group in r['results'].values() if str(team['id']) in group),None)
+   if not v:
     cells.append(None)
-    for i in range(2): scores[i].append(None)
-  total=sum(sum(s for s in row if s is not None) for row in scores)
-  teams.append(dict(team,cells=cells,points=points,total=total))
-  for i in range(2): speakers.append({'name':team['speakers'][i],'team':team['name'],'team_id':team['id'],'cells':scores[i],'total':sum(s for s in scores[i] if s is not None)})
+    continue
+   points+=(1 if v['rank']==1 else 0) if t['format']=='APF' else 4-v['rank']
+   cells.append({'rank':v['rank'],'score':sum(map(score_cents,v['scores'])),'bye':r.get('bye')==team['id']})
+   for i,score in enumerate(v['scores']):
+    individual[i][speaker_at(slots[i],number)]['cells'][number-1]=score_cents(score)
+  teams.append(dict(team,cells=cells,points=points,total=sum(c['score'] for c in cells if c)))
+  for i,(slot,rows) in enumerate(zip(slots,individual)):
+   for person,row in zip(slot,rows):
+    row['id']=person.get('id',f"{team['id']}:{i}:{person['from']}")
+    row['total']=sum(score for score in row['cells'] if score is not None)
+    if person['from']<=len(t['rounds']) or len(slot)==1:
+     speakers.append(row)
  teams.sort(key=lambda x:(-x['points'],-x['total'])); speakers.sort(key=lambda x:-x['total'])
  for rows,keys in [(teams,['points','total']),(speakers,['total'])]:
   prev=None
   for i,x in enumerate(rows):
    val=tuple(x[k] for k in keys); x['place']=rows[i-1]['place'] if val==prev else i+1; prev=val
+ for team in teams:
+  for cell in team['cells']:
+   if cell: cell['score']=score_number(cell['score'])
+ for speaker in speakers:
+  speaker['cells']=[score_number(score) if score is not None else None for score in speaker['cells']]
+ for row in teams+speakers:
+  row['total']=score_number(row['total'])
  return teams,speakers
 def draw(t):
  n=len(t['rounds'])+1; size=len(POSITIONS[t['format']]); ids=[x['id'] for x in t['teams']]; pos,pairs,byes=history(t); bye=None
@@ -135,11 +175,20 @@ def ready(t):
 def complete(r): return set(r['results'])==({str(i) for i in range(len(r['rooms']))}|({'bye'} if r['bye'] is not None else set()))
 def export(t, qualification_only=False):
  teams,speakers=rankings(t); rounds=t['count']
- sheets=[('Фракциялар рейтингі',[['Орын','Фракция']+[f'{i+1}-раунд: нәтиже / балл' for i in range(rounds)]+['Командалық ұпай','Спикерлік балл']]+[[x['place'],x['name']]+[f"{v['rank']} / {v['score']}" if v else '' for v in x['cells']]+[x['points'],x['total']] for x in teams]),('Спикерлер рейтингі',[['Орын','Аты-жөні','Фракция']+[f'{i+1}-раунд' for i in range(rounds)]+['Жалпы балл']]+[[x['place'],x['name'],x['team']]+x['cells']+[x['total']] for x in speakers])]
+ team_headers=[f'{n}-раунд · {label}' for n in range(1,rounds+1) for label in ('Нәтиже','Балл')]
+ team_rows=[['Орын','Фракция',*team_headers,'Командалық ұпай','Спикерлік балл']]
+ for team in teams:
+  cells=[item for cell in team['cells'] for item in
+         ([('Автожеңіс' if cell['bye'] else cell['rank']),cell['score']] if cell else [None,None])]
+  team_rows.append([team['place'],team['name'],*cells,team['points'],team['total']])
+ speaker_rows=[['Орын','Аты-жөні','Фракция',*[f'{i+1}-раунд' for i in range(rounds)],'Жалпы балл']]
+ speaker_rows.extend([x['place'],x['name'],x['team'],*x['cells'],x['total']] for x in speakers)
+ sheets=[('Фракциялар рейтингі',team_rows),('Спикерлер рейтингі',speaker_rows)]
  if t.get('postseason',{}).get('direct'): sheets=[]
  if not qualification_only:
   from playoff import workbook_sheets
   sheets.extend(workbook_sheets(t))
+ sheets=[(name,[[t.get('name','')],*rows]) for name,rows in sheets]
  out=io.BytesIO()
  with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
   z.writestr('[Content_Types].xml','<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+''.join(f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(1,len(sheets)+1))+'</Types>')
@@ -156,7 +205,7 @@ def export(t, qualification_only=False):
 def score_limits(t,d):
  low=d.get('score_min',t.get('score_min',0)); high=d.get('score_max',t.get('score_max',100))
  require(all(type(v) in (int,float) and math.isfinite(v) for v in (low,high)),'Балл шектерін санмен енгізіңіз')
- require(0<=low<high,'Минимум балл нөлден кем емес және максимум баллдан кіші болуы керек')
+ require(0<=low<=high,'Минимум балл нөлден кем емес және максимум баллдан аспауы керек')
  return {'score_min':low,'score_max':high}
 
 def random_score_bounds(t):
@@ -174,18 +223,112 @@ def random_speaker_score(bounds):
  require(str(value) == score, '.01 дәлдігін сақтау үшін балл шектерін азайтыңыз')
  return value
 
+def qualification_access(t):
+ active = not t.get('postseason') and t['status'] in ('active','results')
+ rounds = t.get('rounds', [])
+ current = rounds[-1] if rounds else None
+ return dict(edit=active, locked=bool(rounds) or t['status']!='setup',
+             redraw=bool(active and t['status']=='active' and current and not current['confirmed'] and not current['results']),
+             minimum_count=max((r['number'] for r in rounds if r['results']),default=1))
+
+def qualification_settings(t,d):
+ access=qualification_access(t)
+ require((t['status']=='setup' and not access['locked']) or access['edit'],'Баптауларды өзгертуге болмайды')
+ fmt=d.get('format',t['format'])
+ require(not access['locked'] or fmt==t['format'],'Бірінші жеребеден кейін формат бекітілген')
+ require(isinstance(d.get('name'),str) and d['name'].strip() and fmt in ('APF','BPF'),'Атау мен форматты енгізіңіз')
+ count=d.get('count')
+ require(type(count)==int and 1<=count<=30,'Раунд саны: 1–30')
+ require(count>=access['minimum_count'],f"{access['minimum_count']}-раундта сақталған нәтиже бар. Оны алып тастауға болмайды.")
+ high=d.get('high') or 'none'
+ selected=d.get('high_rounds',[])
+ require(high in ('none','previous','all'),'High/Low режимі қате')
+ require(isinstance(selected,list) and all(type(n)==int and 2<=n<=count for n in selected),'Раунд таңдауы қате')
+ limits=score_limits(t,d)
+ rounds=t['rounds']
+ require(count>=len(rounds) or d.get('remove_draw') is True,'Артық жеребені алып тастауды растаңыз')
+ old_bounds=[t.get('score_min',0),t.get('score_max')]
+ new_bounds=[limits['score_min'],limits['score_max']]
+ outside=False
+ if old_bounds!=new_bounds:
+  for r in rounds:
+   outside |= any(not new_bounds[0]<=score<=new_bounds[1] for group in r['results'].values()
+                  for result in group.values() for score in result['scores'])
+ t.update(limits,name=d['name'].strip(),format=fmt,count=count,
+          high='none' if high=='previous' and not selected else high,high_rounds=selected)
+ if t['status']=='setup':
+  return_to_start=t.pop('return_to_start',False)
+  t.update(setup_stage='registration',registration_complete=False,step=2)
+  if return_to_start:
+   try: ready(t)
+   except ValueError: pass
+   else: t.update(setup_stage='start',registration_complete=True,step=5)
+ elif count<len(rounds):
+  del rounds[count:]
+  t.update(status='active',qualification_summary_pending=True)
+ elif (t['status']=='results' or t.get('qualification_summary_pending')) and count>len(rounds):
+  t['status']='active'
+  t.pop('qualification_summary_pending',None)
+  rounds.append(draw(t))
+ return {'outside_scores':outside}
+
+def normalized_name(name):
+ return ' '.join(unicodedata.normalize('NFC',name).split()).lower()
+
+def clash_fields(t,text,existing=()):
+ require(isinstance(text,str),'Фракция атауларын мәтінмен енгізіңіз')
+ previous={normalized_name(item['name']): item for item in existing}
+ factions={team['id']:team for team in t.get('postseason',{}).get('teams',[])+t['teams']}
+ entries={}
+ for raw in text.split(','):
+  name=' '.join(raw.split())
+  if not name: continue
+  key=normalized_name(name)
+  ids={id_ for id_,team in factions.items() if normalized_name(team['name'])==key}
+  prior=previous.get(key,{})
+  ids.update(id_ for id_ in prior.get('ids',[]) if id_ in factions)
+  entries[key]=dict(name=name,ids=sorted(ids),ambiguous=len(ids)>1)
+ return list(entries.values())
+
+def bind_judge_clashes(t):
+ for judge in t['judges']:
+  entries=judge.get('team_clashes',[])
+  judge['team_clashes']=clash_fields(t,','.join(x['name'] for x in entries),entries)
+
+def judge_preview(t,text):
+ require(isinstance(text,str),'Мәтінді енгізіңіз')
+ seen=set()
+ registered={normalized_name(j['name']) for j in t['judges']}
+ rows=[]; errors=[]
+ for number,line in enumerate(re.split(r'\r\n|[\r\n]',text),1):
+  if not line.strip(): continue
+  cells=line.split('|')
+  name=cells[0].strip()
+  if len(cells)>2 or not name:
+   errors.append(f'{number}-жол: '+('бір ғана | белгісін қолданыңыз' if len(cells)>2 else 'төрешінің аты бос'))
+   continue
+  key=normalized_name(name)
+  status='Бұрын тіркелген' if key in registered else 'Мәтінде қайталанған' if key in seen else ''
+  rows.append(dict(name=name,team_clashes=clash_fields(t,cells[1] if len(cells)==2 else ''),status=status))
+  seen.add(key)
+ return dict(rows=rows,errors=errors,count=sum(not row['status'] for row in rows))
+
 def mutate(t,action,d):
  if action=='settings':
-  require(t['status']=='setup','Баптау аяқталған')
-  require(str(d.get('name','')).strip() and d.get('format') in ('APF','BPF'),'Атау мен форматты енгізіңіз')
-  require(type(d.get('count'))==int and 1<=d['count']<=30,'Раунд саны: 1–30')
-  high=d.get('high') or 'none'
-  require(high in ['none','previous','all'],'High/Low режимі қате')
-  selected=d.get('high_rounds',[])
-  require(isinstance(selected,list) and all(type(n)==int and 2<=n<=d['count'] for n in selected),'Раунд таңдауы қате')
-  limits=score_limits(t,d)
-  t.update(limits)
-  t.update(name=d['name'].strip(),format=d['format'],count=d['count'],high='none' if high=='previous' and not selected else high,high_rounds=selected,setup_stage='registration',registration_complete=False,step=2)
+  return qualification_settings(t,d)
+ elif action=='redraw':
+  require(qualification_access(t)['redraw'],'Тек расталмаған жеребені қайта тастауға болады')
+  require(d.get('number')==t['rounds'][-1]['number'],'Раунд ескірген')
+  previous=t['rounds'][:-1]
+  t['rounds'][-1]=draw(dict(t,rounds=previous))
+ elif action=='setup_navigate':
+  require(t['status']=='setup','Турнир басталған')
+  require(d.get('stage') in ('settings','registration','start'),'Бөлім табылмады')
+  if 'allow_bye' in d:
+   require(type(d['allow_bye']) is bool,'Автожеңіс параметрі қате')
+   t['allow_bye']=d['allow_bye']
+  t.update(setup_stage=d['stage'])
+  t.pop('return_to_start',None)
  elif action=='finish_registration':
   require(t['status']=='setup','Турнир басталған')
   require(t.get('setup_stage')=='registration' or ('setup_stage' not in t and t['step']>=2),'Алдымен баптауларды сақтаңыз')
@@ -193,6 +336,7 @@ def mutate(t,action,d):
   t.update(registration_complete=True,setup_stage='start',step=5)
  elif action=='setup_back':
   require(t['status']=='setup','Баптау аяқталған')
+  t.pop('return_to_start',None)
   t.update(setup_stage='registration' if (t.get('setup_stage')=='start' or ('setup_stage' not in t and t['step']==5)) else 'settings',registration_complete=False)
  elif action=='setup':
   require(t['status']=='setup','Баптау аяқталған')
@@ -209,7 +353,7 @@ def mutate(t,action,d):
   t['step']=step+1
  elif action=='back': require(t['status']=='setup','Баптау аяқталған'); t['step']=max(0,t['step']-1)
  elif action=='import_teams':
-  require(t['status']=='setup','Турнир басталған')
+  require(not qualification_access(t)['locked'],'Турнир басталған')
   text=d.get('text'); require(isinstance(text,str),'Мәтінді енгізіңіз')
   pending=[]; names={x['name'] for x in t['teams']}
   for n,line in enumerate(text.splitlines(),1):
@@ -223,18 +367,46 @@ def mutate(t,action,d):
   require(pending,'Кемінде бір фракция енгізіңіз')
   for item in pending: mutate(t,'team',item)
  elif action=='team':
-  require(t['status']=='setup','Турнир басталған'); require(all(str(d.get(k,'')).strip() for k in ['name','speaker1','speaker2']),'Барлық өрісті толтырыңыз')
-  existing=next((x for x in t['teams'] if x['id']==d.get('id')),{})
-  clashes=d.get('clashes',existing.get('clashes','')); require(isinstance(clashes,str),'Клэш есімдерін мәтінмен енгізіңіз')
-  item={'id':d.get('id') or secrets.randbelow(10**12),'name':d['name'].strip(),'club':str(d.get('club') or '').strip(),'speakers':[d['speaker1'].strip(),d['speaker2'].strip()],'clashes':clashes.strip()}; t['teams']=[x for x in t['teams'] if x['id']!=item['id']]+[item]
+  access=qualification_access(t)
+  existing=next((x for x in t['teams'] if x['id']==d.get('id')),None)
+  require(d.get('id') is None or existing is not None,'Фракция табылмады')
+  require(not access['locked'] or (access['edit'] and existing),'Фракциялар саны бекітілген')
+  require(all(isinstance(d.get(k),str) and d[k].strip() for k in ('name','speaker1','speaker2')),'Барлық өрісті толтырыңыз')
+  clashes=d.get('clashes',(existing or {}).get('clashes',''))
+  require(isinstance(clashes,str),'Клэш есімдерін мәтінмен енгізіңіз')
+  names=[d['speaker1'].strip(),d['speaker2'].strip()]
+  if existing is None:
+   existing={'id':secrets.randbelow(10**12)}
+   t['teams'].append(existing)
+  # Keep existing speaker identities and any historical roster entries.
+  for slot,name in zip(existing.get('roster',[]),names):
+   slot[-1]['name']=name
+  existing.update(name=d['name'].strip(),club=str(d.get('club') or '').strip(),speakers=names,clashes=clashes.strip())
+  if not access['locked']:
+   t['teams'].remove(existing)
+   t['teams'].append(existing)
   ensure_club_emojis(t)
  elif action=='delete_team':
-  require(t['status']=='setup' and not t['rounds'],'Турнир басталған: фракцияны жоюға болмайды')
+  require(not qualification_access(t)['locked'],'Турнир басталған: фракцияны жоюға болмайды')
   require(any(x['id']==d.get('id') for x in t['teams']),'Фракция осы турнирден табылмады')
   t['teams']=[x for x in t['teams'] if x['id']!=d['id']]
  elif action=='judge':
-  require(str(d.get('name','')).strip(),'Төрешінің атын енгізіңіз'); jid=d.get('id') or secrets.randbelow(10**12); t['judges']=[dict(x,name=d['name'].strip()) if x['id']==jid else x for x in t['judges']]
-  if not any(x['id']==jid for x in t['judges']): t['judges'].append({'id':jid,'name':d['name'].strip()})
+  require(isinstance(d.get('name'),str) and d['name'].strip(),'Төрешінің атын енгізіңіз')
+  judge=next((j for j in t['judges'] if j['id']==d.get('id')),None)
+  require(d.get('id') is None or judge is not None,'Төреші табылмады')
+  require(not any(j is not judge and normalized_name(j['name'])==normalized_name(d['name']) for j in t['judges']),'Бұл төреші бұрын тіркелген')
+  entries=(judge or {}).get('team_clashes',[])
+  clashes=clash_fields(t,d.get('clashes',','.join(x['name'] for x in entries)),entries)
+  if judge is None:
+   judge={'id':secrets.randbelow(10**12)}
+   t['judges'].append(judge)
+  judge.update(name=d['name'].strip(),team_clashes=clashes)
+ elif action=='import_judges':
+  preview=judge_preview(t,d.get('text'))
+  require(not preview['errors'],'; '.join(preview['errors']))
+  require(preview['count'],'Жаңа төреші табылмады')
+  t['judges'].extend(dict(id=secrets.randbelow(10**12),name=row['name'],team_clashes=row['team_clashes'])
+                    for row in preview['rows'] if not row['status'])
  elif action=='delete_judge':
   require(not any(d['id'] in room['judges'] for section in t.get('postseason',{}).get('sections',{}).values()
                   for stage in section['rounds'] if not stage['confirmed'] for room in stage['rooms']),
@@ -244,8 +416,14 @@ def mutate(t,action,d):
    if not r['confirmed']:
     for room in r['rooms']: room['judges']=[j for j in room['judges'] if j!=d['id']]
  elif action=='start':
-  require(t['status']=='setup' and t['step']==5 and (t.get('registration_complete') if 'setup_stage' in t else True),'Баптауды аяқтаңыз'); ready(t); t['status']='active'; t['rounds'].append(draw(t))
+  stage=t.get('setup_stage')
+  require(t['status']=='setup' and (stage=='start' or (stage is None and t['step']==5)),'Дайындық бетін ашыңыз')
+  require(t['name'].strip(),'Турнир атауын баптауларда енгізіңіз')
+  ready(t)
+  t['status']='active'
+  t['rounds'].append(draw(t))
  elif action in ['draft','confirm']:
+  require((t.get('playoff_result') or qualification_access(t)['redraw']) and t['rounds'],'Белсенді жеребе жоқ')
   r=t['rounds'][-1]; require(not r['confirmed'] and d['number']==r['number'],'Раунд бұрын расталған немесе ескірген'); rooms=d['rooms']; size=len(POSITIONS[t['format']]); require(len(rooms)==minimum(t),'Рум саны қате')
   ids=[i for room in rooms for i in room['teams']]; require(sorted(ids)==sorted(x['id'] for x in t['teams'] if x['id']!=r['bye']) and all(len(x['teams'])==size for x in rooms),'Позициялар толық емес немесе фракция қайталанған')
   judges=[i for room in rooms for i in room['judges']]; require(len(set(judges))==len(judges) and set(judges)<=set(x['id'] for x in t['judges']),'Төреші қайталанған немесе табылмады'); require(all(str(x['cabinet']).strip() for x in rooms),'Кабинетті енгізіңіз')
@@ -253,19 +431,34 @@ def mutate(t,action,d):
   r['rooms']=rooms; r['confirmed']=action=='confirm'
   if r['confirmed']: r['judge_names']={str(x['id']):x['name'] for x in t['judges']}
  elif action=='result':
-  r=t['rounds'][-1]; require(r['confirmed'] and d['number']==r['number'] and t['status']=='active','Раунд нәтижесін өзгертуге болмайды'); key=str(d['room']); require(key in {str(i) for i in range(len(r['rooms']))} or (key=='bye' and r['bye'] is not None),'Рум табылмады'); ids=[r['bye']] if key=='bye' else r['rooms'][int(key)]['teams']; values=d['values']; require(set(values)==set(map(str,ids)),'Фракциялар сәйкес емес')
-  ranks=[]
-  for v in values.values():
+  require(t['status']=='active' and t['rounds'] and not t.get('qualification_summary_pending')
+          and (t.get('playoff_result') or not t.get('postseason')),'Раунд нәтижелері құлыпталған')
+  r=t['rounds'][-1]
+  require(r['confirmed'] and r['number']==d['number'],'Раунд нәтижелері құлыпталған')
+  key=str(d['room'])
+  require(key in {str(i) for i in range(len(r['rooms']))} or (key=='bye' and r['bye'] is not None),'Рум табылмады')
+  ids=[r['bye']] if key=='bye' else r['rooms'][int(key)]['teams']
+  values=d['values']
+  require(set(values)==set(map(str,ids)),'Фракциялар сәйкес емес')
+  ranks=[]; normalized={}
+  for id_,v in values.items():
    if t.get('playoff_result'):
     require(type(v.get('rank')) is int,'Рангті таңдаңыз')
     ranks.append(v['rank'])
+    normalized[id_]=dict(rank=v['rank'])
     continue
-   require(isinstance(v.get('scores'),list) and len(v['scores'])==2 and all(type(s) in (int,float) and math.isfinite(s) and s>=0 for s in v['scores']),'Спикер балдарын санмен енгізіңіз'); require(type(v.get('rank'))==int,'Рангті таңдаңыз'); ranks.append(v['rank'])
-   low=t.get('score_min',0); high=t.get('score_max',float('inf'))
-   require(all(low<=s<=high for s in v['scores']),f'Спикер балдары {low}–{high} аралығында болуы керек')
-  require(ranks==[1] if key=='bye' else sorted(ranks)==([1,2] if t['format']!='BPF' else [1,2,3,4]),'Жеңімпазды таңдаңыз немесе 1–4 рангтерін қайталамай енгізіңіз'); r['results'][key]={id_:dict(rank=v['rank']) for id_,v in values.items()} if t.get('playoff_result') else values
+   scores=v.get('scores')
+   require(isinstance(scores,list) and len(scores)==2,'Спикер балдарын санмен енгізіңіз')
+   require(type(v.get('rank')) is int,'Рангті таңдаңыз')
+   ranks.append(v['rank'])
+   old=r['results'].get(key,{}).get(id_,{}).get('scores',[None,None])
+   normalized[id_]=dict(rank=v['rank'],scores=[result_score(score,before,t.get('score_min',0),t.get('score_max'))
+                                              for score,before in zip(scores,old)])
+  require(ranks==[1] if key=='bye' else sorted(ranks)==([1,2] if t['format']!='BPF' else [1,2,3,4]),
+          'Жеңімпазды таңдаңыз немесе 1–4 рангтерін қайталамай енгізіңіз')
+  r['results'][key]=normalized
  elif action=='random_results':
-  require(t['status']=='active' and t['rounds'],'Белсенді раунд жоқ')
+  require(t['status']=='active' and t['rounds'] and (t.get('playoff_result') or not t.get('postseason')),'Белсенді раунд жоқ')
   r=t['rounds'][-1]
   require(r['confirmed'] and d['number']==r['number'],'Жеребені растаңыз немесе бетті жаңартыңыз')
   groups={str(i):room['teams'] for i,room in enumerate(r['rooms'])}
@@ -281,13 +474,15 @@ def mutate(t,action,d):
    mutate(t,'result',dict(number=r['number'],room=key,values=values))
   return len(pending)
  elif action=='next':
-  require(t['status']=='active','Іріктеу аяқталған')
+  require(t['status']=='active' and not t.get('postseason'),'Іріктеу аяқталған')
   r=t['rounds'][-1]; require(d['number']==r['number'],'Келесі раунд бұрын жасалған'); require(r['confirmed'] and complete(r),'Барлық нәтижені сақтаңыз')
-  if len(t['rounds'])==t['count']: t['status']='results'
+  if len(t['rounds'])==t['count']:
+   t['status']='results'
+   t.pop('qualification_summary_pending',None)
   else: t['rounds'].append(draw(t))
  elif action=='playoff': require(t['status']=='results','Іріктеу аяқталмаған'); t['playoff_done']=bool(d.get('done'))
  else: raise ValueError('Белгісіз әрекет')
- if action in ['team','delete_team','judge','delete_judge'] and t['status']=='setup' and 'setup_stage' in t:
+ if action in ['team','delete_team','judge','delete_judge','import_judges'] and t['status']=='setup' and 'setup_stage' in t:
   t['registration_complete']=False
   if t['setup_stage']=='start': t.update(setup_stage='registration',step=2)
  t.pop('export_token',None)
@@ -327,7 +522,9 @@ class Handler(BaseHTTPRequestHandler):
    if t is not None and ensure_club_emojis(t):
     # Display metadata is server-owned; keep the tournament revision unchanged.
     c.execute('UPDATE tournaments SET data=? WHERE user=?',(json.dumps(t),uid))
-   if action=='state': c.commit(); return self.send(200,{'login':user['login'],'tournament':t,'rankings':rankings(t) if t else None,'setup_api_version':SETUP_API_VERSION})
+   if action=='state':
+    public={k:v for k,v in t.items() if k not in ('finish_grant','export_token')} if t else None
+    c.commit(); return self.send(200,{'login':user['login'],'tournament':public,'rankings':rankings(t) if t else None,'setup_api_version':SETUP_API_VERSION,'qualification':qualification_access(t) if t else None})
    require(self.command=='POST','POST қажет')
    if action=='logout': c.execute('DELETE FROM sessions WHERE token=?',(token,)); c.commit(); return self.send(200,{'ok':True},cookie='session=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict')
    if action=='create':
@@ -338,25 +535,51 @@ class Handler(BaseHTTPRequestHandler):
     c.execute('INSERT INTO tournaments VALUES (?,?)',(uid,json.dumps(t)))
    else:
     require(t is not None,'Турнир жоқ'); require(d.get('revision')==t['revision'],'Деректер өзгерген. Бетті жаңартып, қайталаңыз.')
+    if action=='judge_preview':
+     preview=judge_preview(t,d.get('text'))
+     c.commit()
+     return self.send(200,preview)
     if action=='ratings_export':
-     require(t['status']=='results','Іріктеу аяқталмаған')
-     binary=export(t,True); c.commit()
-     return self.send(200,{'file':__import__('base64').b64encode(binary).decode()})
-    if action in ['export','finish']:
-     require(verify(str(d.get('password','')),user['password']),'Пароль қате')
+     from playoff import finish_ready
+     require(t['status']=='results' or finish_ready(t),'Нәтижелер әлі дайын емес')
+     binary=export(t)
+     c.commit()
+     return self.send(200,{'file':base64.b64encode(binary).decode()})
+    if action in ('finish_authorize','finish_export','finish'):
      from playoff import finish_ready
      require(finish_ready(t),'Турнир аяқтауға дайын емес')
-     if action=='export':
-      binary=export(t); t['export_token']=secrets.token_urlsafe(24); t['revision']+=1; c.execute('UPDATE tournaments SET data=? WHERE user=?',(json.dumps(t),uid)); c.commit()
-      return self.send(200,{'file':__import__('base64').b64encode(binary).decode(),'token':t['export_token'],'revision':t['revision']})
-     require(t.get('export_token') and d.get('token')==t['export_token'],'Алдымен Excel файлын жүктеңіз'); c.execute('DELETE FROM tournaments WHERE user=?',(uid,)); c.commit(); return self.send(200,{'ok':True})
+     session_id=hashlib.sha256(token.encode()).hexdigest()
+     if action=='finish_authorize':
+      require(verify(str(d.get('password','')),user['password']),'Пароль қате')
+      grant=dict(token=secrets.token_urlsafe(32),session=session_id,expires=time.time()+600,exported=False)
+      response={'token':grant['token']}
+     else:
+      grant=t.get('finish_grant',{})
+      supplied=d.get('token')
+      require(isinstance(supplied,str) and supplied.isascii() and grant.get('session')==session_id
+              and grant.get('expires',0)>time.time() and secrets.compare_digest(supplied,grant.get('token','')),
+              'Турнирді аяқтау үшін парольді қайта растаңыз')
+      if action=='finish':
+       require(d.get('choice')=='delete' or (d.get('choice')=='download' and grant['exported']),
+               'Аяқтау әрекетін таңдаңыз. Жүктеу үшін файл алдымен дайын болуы керек.')
+       c.execute('DELETE FROM tournaments WHERE user=?',(uid,))
+       c.commit()
+       return self.send(200,{'ok':True})
+      response={'file':base64.b64encode(export(t)).decode()}
+      grant['exported']=True
+     t['finish_grant']=grant
+     c.execute('UPDATE tournaments SET data=? WHERE user=?',(json.dumps(t),uid))
+     c.commit()
+     return self.send(200,response)
     if action.startswith('po_'):
      from playoff import operate
      result=operate(t,action,d)
     else: result=mutate(t,action,d)
+    bind_judge_clashes(t)
     t.pop('export_token',None)
+    t.pop('finish_grant',None)
     t['revision']+=1; c.execute('UPDATE tournaments SET data=? WHERE user=?',(json.dumps(t),uid))
-   c.commit(); self.send(200,{'ok':True,'revision':t['revision'],**({'filled':result} if action in ('random_results','po_random_results') else {})})
+   c.commit(); self.send(200,{'ok':True,'revision':t['revision'],**({'filled':result} if action in ('random_results','po_random_results') else result if action=='settings' else {})})
   except (ValueError,KeyError,IndexError,TypeError) as e:
    if c: c.rollback()
    self.send(400,{'error':str(e)})

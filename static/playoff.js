@@ -22,7 +22,7 @@ function playoffNavigation() {
     ${tabs.join('')}<button class="secondary" onclick="selectPlayoff('settings')">Баптаулар</button>
     ${p.direct?'':'<button class="secondary" onclick="results()">Іріктеу рейтингтері</button>'}
     ${tabs.length && Object.values(p.sections).every(s=>s.champion!==null)?
-      '<button id="finish" onclick="finishModal()">Турнирді аяқтау</button>':''}</div>`;
+      '<button class="secondary" onclick="downloadRatings()">Нәтижелерді жүктеу</button><button id="finish" onclick="finishModal()">Турнирді аяқтау</button>':''}</div>`;
 }
 
 function renderPlayoff() {
@@ -115,7 +115,7 @@ function playoffRegistration(p,key) {
   t = {...t,teams:rows};
   const missing = Math.max(0,total-rows.length);
   shell(`${playoffNavigation()}<h1>${ld?'ЛД спикерлерін тіркеу':'Плей-офф фракцияларын тіркеу'}</h1>
-    <div class="playoff-actions"><button onclick="judgeModal()">Төреші қосу</button>
+    <div class="playoff-actions"><button onclick="judgeModal()">Төреші қосу</button>${judgeImportButton()}
     <button class="secondary" onclick="modal(judgeList())">Төрешілерді өңдеу</button>
     ${ld?'':'<button class="secondary" onclick="importTeams()">Мәтіннен импорттау</button>'}</div>
     <div id="qualification-order" class="panel">${rows.map((item,i)=>{
@@ -340,14 +340,4 @@ async function fillRandom(number) {
     notice(`${result.filled} румның нәтижесі сақталды`);
   } catch(error) { notice(error.message); }
   finally { button.disabled=false; }
-}
-
-async function downloadRatings() {
-  try {
-    const result=await api('ratings_export');
-    const bytes=Uint8Array.from(atob(result.file),c=>c.charCodeAt(0));
-    const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
-    const link=document.createElement('a'); link.href=url; link.download='ratings.xlsx'; link.click();
-    setTimeout(()=>URL.revokeObjectURL(url),1000);
-  } catch(error) { notice(error.message); }
 }

@@ -43,11 +43,11 @@ with sync_playwright() as p:
  page.locator('dialog > button').click()
  for i in range(32):api('judge',{'name':f'Төреші {i+1}'})
  page.reload();page.locator('#setup-next').click()
- page.get_by_role('button',name='Турнирді бастау',exact=True).click()
+ page.get_by_role('button',name='Бірінші раундты бастау',exact=True).click()
  page.locator('.room').first.wait_for()
  assert page.locator('.room').count()==12
- page.get_by_role('button',name='Төреші қосу',exact=True).last.click();page.locator('dialog input').focus()
- assert page.locator('dialog input').get_attribute('autocomplete')=='off';assert page.locator('dialog input').get_attribute('list') is None
+ page.get_by_role('button',name='Төреші қосу',exact=True).last.click();page.locator('dialog [name=name]').focus()
+ assert page.locator('dialog [name=name]').get_attribute('autocomplete')=='off';assert page.locator('dialog [name=name]').get_attribute('list') is None
  page.locator('dialog > button').click()
  def wait_draft():page.wait_for_function('!draftPending');page.wait_for_timeout(80)
  # Real pointer drag; move several times to activate Chrome HTML drag events.
@@ -98,7 +98,7 @@ with sync_playwright() as p:
   for j in range(4):
    if j!=i:assert selects.nth(j).locator(f'option[value="{i+1}"]').is_disabled()
  selects.nth(0).select_option('');assert not selects.nth(1).locator('option[value="1"]').is_disabled();selects.nth(0).select_option('1')
- scores=page.locator('#result input[type=number]')
+ scores=page.locator('#result input[inputmode=decimal]')
  for i in range(8):scores.nth(i).fill('75')
  scores.first.fill('-1');page.locator('#result button').first.click();assert 'Балл' in page.locator('#result-error').inner_text();assert scores.first.input_value()=='-1'
  scores.first.fill('75')

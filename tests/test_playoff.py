@@ -91,7 +91,7 @@ class Playoff(unittest.TestCase):
         final = s['rounds'][-1]
         self.assertEqual(final['rooms'][0]['teams'], [1, 2])
         final['confirmed'] = True
-        with self.assertRaisesRegex(ValueError, 'нәтижесін өзгертуге болмайды'):
+        with self.assertRaisesRegex(ValueError, 'құлыпталған'):
             operate(t, 'po_result', dict(section='main', number=1, room=0, values={}))
         with self.assertRaises(ValueError):
             operate(t, 'po_result', dict(section='main', number=2, room=0,

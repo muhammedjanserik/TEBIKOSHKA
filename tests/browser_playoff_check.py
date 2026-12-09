@@ -109,13 +109,13 @@ class Tournament:
 
     def finish(self):
         self.page.locator('#finish').click()
-        self.page.locator('#export [name=password]').fill(PASSWORD)
+        self.page.locator('#finish-password [name=password]').fill(PASSWORD)
+        self.page.locator('#finish-password button').click()
         with self.page.expect_download() as downloaded:
-            self.page.locator('#export button').click()
+            self.page.locator('[data-choice=download]').click()
         with zipfile.ZipFile(downloaded.value.path()) as book:
             assert book.testzip() is None
             workbook=book.read('xl/workbook.xml').decode()
-        self.page.locator('#final').click()
         expect(self.page.locator('#create')).to_be_visible()
         return workbook
 

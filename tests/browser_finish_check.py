@@ -39,9 +39,10 @@ with tempfile.TemporaryDirectory() as tmp:
    assert page.locator('#finish').is_enabled();assert page.locator('#playoff').count()==0
    assert state()['playoff'] is True and not state().get('playoff_done')
    page.reload();page.locator('#finish').wait_for();assert page.locator('#finish').is_enabled()
-   page.locator('#finish').click();page.locator('#export [name=password]').fill('secret123')
-   with page.expect_download() as download:page.locator('#export button').click()
-   assert download.value.suggested_filename=='ratings.xlsx';assert page.locator('#final').is_enabled()
+   page.locator('#finish').click();page.locator('#finish-password [name=password]').fill('secret123')
+   page.locator('#finish-password button').click()
+   with page.expect_download() as download:page.locator('[data-choice=download]').click()
+   assert download.value.suggested_filename=='ratings.xlsx';page.locator('#create').wait_for()
    assert not errors,errors
    print('PASS: checkbox absent; settings request omits playoff; legacy playoff=True resumes; final results saved; finish enabled without playoff confirmation; Excel download succeeds')
    b.close()

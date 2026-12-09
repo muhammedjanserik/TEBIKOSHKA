@@ -32,17 +32,65 @@ class Flow(unittest.TestCase):
   if r['bye'] is not None:self.call('result',{'number':r['number'],'room':'bye','values':{str(r['bye']):{'rank':1,'scores':[75,75]}}})
   self.call('next',{'number':r['number']});self.call('next',{'number':r['number']},False)
  def export_finish(self):
-  self.call('finish',{'password':'secret1','token':'fake'},False)
+  self.call('finish',{'choice':'delete','token':'fake'},False)
+  self.call('finish_authorize',{'password':'wrong'},False)
+  before=self.call('state')['tournament']
+  token=self.call('finish_authorize',{'password':'secret1'})['token']
+  self.assertEqual(before,self.call('state')['tournament'])
+  self.call('finish',{'choice':'download','token':token},False)
   original=app.export
   def fail(t):raise OSError('simulated export failure')
   app.export=fail
-  try:self.call('export',{'password':'secret1'},False)
+  try:self.call('finish_export',{'token':token},False)
   finally:app.export=original
-  self.assertIsNotNone(self.call('state')['tournament'])
-  self.call('export',{'password':'wrong'},False); ex=self.call('export',{'password':'secret1'})
+  self.assertEqual(before,self.call('state')['tournament'])
+  ex=self.call('ratings_export',{})
+  self.assertEqual(before,self.call('state')['tournament'])
   with zipfile.ZipFile(io.BytesIO(base64.b64decode(ex['file']))) as z:
    self.assertIn('Фракциялар рейтингі',z.read('xl/workbook.xml').decode());self.assertIn('Спикерлер рейтингі',z.read('xl/workbook.xml').decode());self.assertEqual(z.testzip(),None)
-  self.call('finish',{'password':'secret1','token':ex['token']});self.assertIsNone(self.call('state')['tournament']);self.call('create',{})
+  self.call('finish_export',{'token':token})
+  self.call('finish',{'choice':'download','token':token});self.assertIsNone(self.call('state')['tournament']);self.call('create',{})
+ def test_finish_delete_without_export(self):
+  self.build('APF',2,1);self.finish_setup();self.play()
+  token=self.call('finish_authorize',{'password':'secret1'})['token']
+  self.call('finish',{'token':token},False)
+  self.call('finish',{'token':token,'choice':'delete'})
+  self.assertIsNone(self.call('state')['tournament']);self.call('create',{})
+ def test_navigation_and_locked_scores(self):
+  self.build('APF',2,2)
+  self.call('setup_navigate',{'stage':'start'})
+  self.call('start',{},False)
+  self.call('setup_navigate',{'stage':'registration'})
+  self.call('judge',{'name':'One'})
+  self.call('setup_navigate',{'stage':'settings'})
+  self.call('setup_navigate',{'stage':'start'})
+  self.assertEqual(self.call('state')['tournament']['rounds'],[])
+  self.call('start',{})
+  t=self.call('state')['tournament'];r=t['rounds'][0]
+  r['rooms'][0]['judges']=[t['judges'][0]['id']]
+  self.call('confirm',{'number':1,'rooms':r['rooms']})
+  values={str(id_):{'rank':i+1,'scores':['63.01','64,01']} for i,id_ in enumerate(r['rooms'][0]['teams'])}
+  data={'number':1,'room':0,'values':values}
+  self.call('result',data)
+  self.assertEqual(self.call('state')['rankings'][0][0]['total'],127.02)
+  first=next(iter(values))
+  values[first]['scores']=['68,25','68.25']
+  self.call('result',data)
+  values[first]['scores'][0]='68.251'
+  self.call('result',data,False)
+  values[first]['scores'][0]='68.25'
+  self.call('next',{'number':1})
+  self.call('result',data,False)
+  self.play()
+  self.call('result',dict(data,number=2),False)
+  book=self.call('ratings_export',{})
+  with zipfile.ZipFile(io.BytesIO(base64.b64decode(book['file']))) as archive:
+   sheet=archive.read('xl/worksheets/sheet1.xml').decode()
+   self.assertIn('<v>127.02</v>',sheet)
+   self.assertNotIn('127.02000000000001',sheet)
+  old=self.call('state')['tournament']['rounds']
+  self.call('po_open',{});self.call('po_open',{},False)
+  self.assertEqual(self.call('state')['tournament']['rounds'],old)
  def test_apf_full(self):
   self.build('APF',3);self.finish_setup()
   for i in range(3):self.play()
@@ -135,10 +183,10 @@ class Flow(unittest.TestCase):
  def test_score_limits_settings(self):
   self.call('register',dict(login='limits',password='secret1'));self.call('create',{})
   settings=dict(name='Балл ережесі',format='APF',count=2,high='none')
-  for low,high in [(20,25),(16,30),(65,75),(0,100),(20.5,25.5)]:
+  for low,high in [(20,25),(16,30),(65,75),(0,100),(25,25),(20.5,25.5)]:
    self.call('settings',dict(settings,score_min=low,score_max=high))
    t=self.call('state')['tournament'];self.assertEqual((t['score_min'],t['score_max']),(low,high))
-  for low,high in [(25,25),(30,20),(-1,100),(True,100),(0,None),(0,'100')]:
+  for low,high in [(30,20),(-1,100),(True,100),(0,None),(0,'100')]:
    self.call('settings',dict(settings,score_min=low,score_max=high),False)
    t=self.call('state')['tournament'];self.assertEqual((t['score_min'],t['score_max']),(20.5,25.5))
  def test_score_limits_results_and_new_round(self):
@@ -202,7 +250,7 @@ class Flow(unittest.TestCase):
   t=self.call('state')['tournament'];t.update(playoff=True,playoff_done=False)
   with app.connect() as c:c.execute('UPDATE tournaments SET data=?',(json.dumps(t),))
   self.finish_setup()
-  self.call('export',dict(password='secret1'),False)
+  self.call('finish_authorize',dict(password='secret1'),False)
   self.play()
   saved=self.call('state')['tournament'];self.assertTrue(saved['playoff']);self.assertFalse(saved['playoff_done'])
   self.export_finish()

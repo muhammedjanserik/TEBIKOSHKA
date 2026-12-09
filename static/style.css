@@ -65,3 +65,61 @@
 .playoff-winner input { width:auto; margin:0; }
 .playoff-rank { justify-content:space-between; }
 .playoff-rank select { width:auto; margin:0; }
+
+.ready-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: .65rem;
+  margin: 1rem 0;
+}
+.ready-grid .card {
+  display: grid;
+  gap: .25rem;
+}
+
+.steps button.step {
+  flex: 1 1 auto;
+  background: #f5f0ff;
+  color: #49237d;
+  text-align: center;
+}
+.steps button.step.active {
+  background: #6d28d9;
+  color: white;
+}
+.steps button.step:focus-visible,
+.judge-import-dialog textarea:focus-visible {
+  outline: 2px solid #6d28d9;
+  outline-offset: 2px;
+}
+.judge-import-dialog {
+  width: min(640px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+}
+#judge-import {
+  display: grid;
+  gap: .65rem;
+}
+#judge-import p {
+  margin: 0;
+}
+#judge-import textarea {
+  width: 100%;
+  min-height: 11rem;
+  resize: vertical;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  padding: 12px;
+  border: 1px solid #cfc2de;
+  border-radius: 9px;
+}
+#judge-preview {
+  overflow-wrap: anywhere;
+}
+.judge-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
