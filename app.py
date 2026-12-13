@@ -115,6 +115,102 @@ def rankings(t):
  for row in teams+speakers:
   row['total']=score_number(row['total'])
  return teams,speakers
+def assignment(costs):
+ # Hungarian algorithm. Infinite edges are forbidden, not penalized.
+ m=len(costs)
+ u=[0]*(m+1); v=[0]*(m+1); matched=[0]*(m+1); way=[0]*(m+1)
+ for a in range(1,m+1):
+  matched[0]=a; j0=0; dist=[float('inf')]*(m+1); used=[False]*(m+1)
+  while True:
+   used[j0]=True; i0=matched[j0]; delta=float('inf'); j1=0
+   for j in range(1,m+1):
+    if not used[j]:
+     cur=costs[i0-1][j-1]-u[i0]-v[j]
+     if cur<dist[j]: dist[j]=cur; way[j]=j0
+     if dist[j]<delta: delta=dist[j]; j1=j
+   if delta==float('inf'): return None
+   for j in range(m+1):
+    if used[j]: u[matched[j]]+=delta; v[j]-=delta
+    else: dist[j]-=delta
+   j0=j1
+   if matched[j0]==0: break
+  while True:
+   j1=way[j0]; matched[j0]=matched[j1]; j0=j1
+   if j0==0: break
+ return matched
+
+def bp_shortage(allowed):
+ # Capacitated Hall condition. Only 15 non-empty subsets of positions.
+ for mask in range(1,16):
+  confined=[a for a,options in allowed.items() if not options & ~mask]
+  capacity=mask.bit_count()*(len(allowed)//4)
+  if len(confined)>capacity:
+   names=', '.join(p for i,p in enumerate(POSITIONS['BPF']) if mask & (1<<i))
+   return confined,f'{names}: {len(confined)} фракцияға {capacity} орын ғана бар.',mask
+ return None
+
+def bp_groups(ids,ratings,pos,pairs,n,count):
+ # Ideal rooms are consecutive quartets in descending score order.
+ # Minimize sum((4*score - ideal room sum)**2) over ALL position slots.
+ # By rearrangement, a sorted grouping is optimal whenever feasible.
+ ordered=sorted(ratings.values(),reverse=True)
+ targets=[sum(ordered[k:k+4]) for k in range(0,len(ids),4)]
+ allowed={a:sum(1<<p for p in range(4) if n>4 or not pos[a][p]) for a in ids}
+ shortage=bp_shortage(allowed)
+ if shortage: raise ValueError('Қайталаусыз жеребе мүмкін емес. '+shortage[1])
+ # After round four, minimize prior uses first (increment of squared counts).
+ weight=len(ids)*(4*(max(ordered)-min(ordered)))**2+1
+ random.shuffle(ids)
+ slots=list(range(len(ids)))
+ random.shuffle(slots)
+ costs=[[pos[a][j%4]*weight+(4*ratings[a]-targets[j//4])**2
+         if allowed[a] & (1<<(j%4)) else math.inf for j in slots] for a in ids]
+ # With clean history the unused graph is regular, so every matching
+ # extends. Legacy repeats after round two may constrain round four.
+ pending=[frozenset()]
+ seen=set()
+ best=None
+ failure=''
+ while pending:
+  blocked=pending.pop()
+  if blocked in seen: continue
+  seen.add(blocked)
+  matrix=costs
+  if blocked:
+   matrix=[[math.inf if (a,j%4) in blocked else c for j,c in zip(slots,row)]
+           for a,row in zip(ids,costs)]
+  match=assignment(matrix)
+  if not match: continue
+  value=sum(matrix[i-1][j] for j,i in enumerate(match[1:]))
+  if best and value>=best[0]: continue
+  placed=[None]*len(ids)
+  for j,i in zip(slots,match[1:]): placed[j]=ids[i-1]
+  if n==3 and count>=4:
+   chosen={a:j%4 for j,a in enumerate(placed)}
+   conflict=bp_shortage({a:allowed[a] & ~(1<<chosen[a]) for a in ids})
+   if conflict:
+    # Any solution must change at least one of the confined teams.
+    failure=conflict[1]
+    pending.extend(blocked|{(a,chosen[a])} for a in conflict[0] if not conflict[2] & (1<<chosen[a]))
+    continue
+  best=value,placed
+ if not best: raise ValueError('4-раундқа бос позиция жетпейді. '+failure)
+ groups=[best[1][k:k+4] for k in range(0,len(ids),4)]
+ # Local improvements preserve position and optimal score cost exactly.
+ def meetings(a,room,p):
+  return sum(pairs.get(tuple(sorted((a,b))),0) for q,b in enumerate(room) if p!=q)
+ if pairs:
+  moves=list(itertools.product(itertools.combinations(range(len(groups)),2),range(4)))
+  random.shuffle(moves)
+  for (i,j),p in moves:
+   left,right=groups[i],groups[j]
+   a,b=left[p],right[p]
+   if targets[i]!=targets[j] and ratings[a]!=ratings[b]: continue
+   if meetings(a,right,p)+meetings(b,left,p)<meetings(a,left,p)+meetings(b,right,p):
+    left[p],right[p]=b,a
+ groups.sort(key=lambda g:-sum(ratings[a] for a in g))
+ return groups
+
 def draw(t):
  n=len(t['rounds'])+1; size=len(POSITIONS[t['format']]); ids=[x['id'] for x in t['teams']]; pos,pairs,byes=history(t); bye=None
  if len(ids)%size:
@@ -126,30 +222,19 @@ def draw(t):
    for result in r['results'].values():
     for k,v in result.items():
      if int(k) in ratings: ratings[int(k)]+= (1 if v['rank']==1 else 0) if t['format']=='APF' else 4-v['rank']
+ if t['format']=='BPF':
+  groups=bp_groups(ids,ratings,pos,pairs,n,t.get('count',4))
+  old=t['rounds'][-1]['rooms'] if t['rounds'] else []
+  rooms=[dict(teams=g,judges=[],cabinet=old[i]['cabinet'] if i<len(old) else str(i+1))
+         for i,g in enumerate(groups)]
+  return dict(number=n,rooms=rooms,bye=None,confirmed=False,results={})
  # Equal-score draws use a global minimum-cost position assignment. This
  # avoids trapping a team in a repeated position through random room grouping.
  buckets=None
  if len(set(ratings.values()))<=1 and ids:
   m=len(ids); capacities=m//size; slots=[p for p in range(size) for _ in range(capacities)]
   costs=[[pos[a][p]*100000+random.randrange(100) for p in slots] for a in ids]
-  u=[0]*(m+1); v=[0]*(m+1); matched=[0]*(m+1); way=[0]*(m+1)
-  for a in range(1,m+1):
-   matched[0]=a; j0=0; dist=[float('inf')]*(m+1); used=[False]*(m+1)
-   while True:
-    used[j0]=True; i0=matched[j0]; delta=float('inf'); j1=0
-    for j in range(1,m+1):
-     if not used[j]:
-      cur=costs[i0-1][j-1]-u[i0]-v[j]
-      if cur<dist[j]: dist[j]=cur; way[j]=j0
-      if dist[j]<delta: delta=dist[j]; j1=j
-    for j in range(m+1):
-     if used[j]: u[matched[j]]+=delta; v[j]-=delta
-     else: dist[j]-=delta
-    j0=j1
-    if matched[j0]==0: break
-   while True:
-    j1=way[j0]; matched[j0]=matched[j1]; j0=j1
-    if j0==0: break
+  matched=assignment(costs)
   buckets=[[] for _ in range(size)]
   for j in range(1,m+1): buckets[slots[j-1]].append(ids[matched[j]-1])
  best=None
@@ -313,9 +398,43 @@ def judge_preview(t,text):
   seen.add(key)
  return dict(rows=rows,errors=errors,count=sum(not row['status'] for row in rows))
 
+def check_rooms(t,r,rooms,confirming):
+ for i,room in enumerate(rooms):
+  if str(i) in r['results']:
+   require(room['teams']==r['rooms'][i]['teams'],'Нәтижесі бар ойынның позициялары бекітілген')
+ if t['format']!='BPF' or r['number']>4: return
+ pos=history(dict(t,rounds=t['rounds'][:-1]))[0]
+ old={a:p for room in r['rooms'] for p,a in enumerate(room['teams'])}
+ chosen={a:p for room in rooms for p,a in enumerate(room['teams'])}
+ # Metadata-only drafts must work even on old, invalid draws. A first
+ # confirmation still validates every slot, including unmodified ones.
+ if old==chosen and (r.get('editing') or not confirming): return
+ for a,p in chosen.items():
+  if pos[a][p] and not (r.get('editing') and old[a]==p):
+   name=next(x.get('name',str(a)) for x in t['teams'] if x['id']==a)
+   raise ValueError(f'{name} «{POSITIONS["BPF"][p]}» позициясында бұрын ойнаған.')
+ if r['number']==3 and t['count']>=4:
+  conflict=bp_shortage({a:sum(1<<p for p in range(4) if not pos[a][p] and chosen[a]!=p) for a in chosen})
+  if conflict: raise ValueError('4-раундта қайталау болады. '+conflict[1])
+
+def public_order(r):
+ # Stable room keys are the original array indices, also used by results.
+ if 'public_order' in r: return
+ order=list(range(len(r['rooms'])))
+ if len(order)>1:
+  while order==sorted(order): secrets.SystemRandom().shuffle(order)
+ r['public_order']=order
+
 def mutate(t,action,d):
  if action=='settings':
   return qualification_settings(t,d)
+ elif action=='edit_draw':
+  require(t['status']=='active' and t['rounds'] and not t.get('postseason') and not t.get('qualification_summary_pending'),'Белсенді раунд жоқ')
+  r=t['rounds'][-1]
+  require(r['confirmed'] and not r.get('editing') and d.get('number')==r['number'],'Раунд жабық немесе ескірген')
+  # A legacy confirmed round already has a visible order. Preserve it.
+  r.setdefault('public_order',list(range(len(r['rooms']))))
+  r['editing']=True
  elif action=='redraw':
   require(qualification_access(t)['redraw'],'Тек расталмаған жеребені қайта тастауға болады')
   require(d.get('number')==t['rounds'][-1]['number'],'Раунд ескірген')
@@ -413,7 +532,7 @@ def mutate(t,action,d):
           'Алдымен төрешіні плей-офф румынан босатыңыз')
   require(t['status']=='setup' or len(t['judges'])-1>=minimum(t),'Төреші саны минимумнан төмен болады'); t['judges']=[x for x in t['judges'] if x['id']!=d['id']]
   for r in t['rounds']:
-   if not r['confirmed']:
+   if not r['confirmed'] or r.get('editing'):
     for room in r['rooms']: room['judges']=[j for j in room['judges'] if j!=d['id']]
  elif action=='start':
   stage=t.get('setup_stage')
@@ -423,18 +542,24 @@ def mutate(t,action,d):
   t['status']='active'
   t['rounds'].append(draw(t))
  elif action in ['draft','confirm']:
-  require((t.get('playoff_result') or qualification_access(t)['redraw']) and t['rounds'],'Белсенді жеребе жоқ')
-  r=t['rounds'][-1]; require(not r['confirmed'] and d['number']==r['number'],'Раунд бұрын расталған немесе ескірген'); rooms=d['rooms']; size=len(POSITIONS[t['format']]); require(len(rooms)==minimum(t),'Рум саны қате')
+  editing=bool(t['rounds'] and t['rounds'][-1].get('editing') and t['status']=='active' and not t.get('postseason') and not t.get('qualification_summary_pending'))
+  require((editing or t.get('playoff_result') or qualification_access(t)['redraw']) and t['rounds'],'Белсенді жеребе жоқ')
+  r=t['rounds'][-1]; require((editing or not r['confirmed']) and d['number']==r['number'],'Раунд бұрын расталған немесе ескірген'); rooms=d['rooms']; size=len(POSITIONS[t['format']]); require(len(rooms)==minimum(t),'Рум саны қате')
   ids=[i for room in rooms for i in room['teams']]; require(sorted(ids)==sorted(x['id'] for x in t['teams'] if x['id']!=r['bye']) and all(len(x['teams'])==size for x in rooms),'Позициялар толық емес немесе фракция қайталанған')
   judges=[i for room in rooms for i in room['judges']]; require(len(set(judges))==len(judges) and set(judges)<=set(x['id'] for x in t['judges']),'Төреші қайталанған немесе табылмады'); require(all(str(x['cabinet']).strip() for x in rooms),'Кабинетті енгізіңіз')
   if action=='confirm': require(all(x['judges'] for x in rooms),'Әр румға төреші тағайындаңыз')
-  r['rooms']=rooms; r['confirmed']=action=='confirm'
-  if r['confirmed']: r['judge_names']={str(x['id']):x['name'] for x in t['judges']}
+  if not t.get('playoff_result'): check_rooms(t,r,rooms,action=='confirm')
+  r['rooms']=rooms
+  if action=='confirm':
+   if not t.get('playoff_result'): public_order(r)
+   r.pop('editing',None)
+   r['confirmed']=True
+   r['judge_names']={str(x['id']):x['name'] for x in t['judges']}
  elif action=='result':
   require(t['status']=='active' and t['rounds'] and not t.get('qualification_summary_pending')
           and (t.get('playoff_result') or not t.get('postseason')),'Раунд нәтижелері құлыпталған')
   r=t['rounds'][-1]
-  require(r['confirmed'] and r['number']==d['number'],'Раунд нәтижелері құлыпталған')
+  require(r['confirmed'] and not r.get('editing') and r['number']==d['number'],'Раунд нәтижелері құлыпталған')
   key=str(d['room'])
   require(key in {str(i) for i in range(len(r['rooms']))} or (key=='bye' and r['bye'] is not None),'Рум табылмады')
   ids=[r['bye']] if key=='bye' else r['rooms'][int(key)]['teams']
@@ -460,7 +585,7 @@ def mutate(t,action,d):
  elif action=='random_results':
   require(t['status']=='active' and t['rounds'] and (t.get('playoff_result') or not t.get('postseason')),'Белсенді раунд жоқ')
   r=t['rounds'][-1]
-  require(r['confirmed'] and d['number']==r['number'],'Жеребені растаңыз немесе бетті жаңартыңыз')
+  require(r['confirmed'] and not r.get('editing') and d['number']==r['number'],'Жеребені растаңыз немесе бетті жаңартыңыз')
   groups={str(i):room['teams'] for i,room in enumerate(r['rooms'])}
   if r['bye'] is not None: groups['bye']=[r['bye']]
   pending = {key: ids for key, ids in groups.items() if key not in r['results']}
@@ -475,7 +600,7 @@ def mutate(t,action,d):
   return len(pending)
  elif action=='next':
   require(t['status']=='active' and not t.get('postseason'),'Іріктеу аяқталған')
-  r=t['rounds'][-1]; require(d['number']==r['number'],'Келесі раунд бұрын жасалған'); require(r['confirmed'] and complete(r),'Барлық нәтижені сақтаңыз')
+  r=t['rounds'][-1]; require(d['number']==r['number'],'Келесі раунд бұрын жасалған'); require(r['confirmed'] and not r.get('editing') and complete(r),'Барлық нәтижені сақтаңыз')
   if len(t['rounds'])==t['count']:
    t['status']='results'
    t.pop('qualification_summary_pending',None)
