@@ -102,6 +102,58 @@ class LiveQualification(unittest.TestCase):
         self.assertGreaterEqual(ranked['Corrected']['cells'][1],70)
         self.assertNotIn(old_name,ranked)
 
+    def test_correction_bounds_atomicity_and_playoff(self):
+        from playoff import open_playoff
+        from app import export
+        t = self.tournament(3)
+        r = self.confirm(t)
+        mutate(t, 'random_results', dict(number=1))
+        mutate(t, 'next', dict(number=1))
+        self.settings(t, score_min=70)
+        values = deepcopy(r['results']['bye'])
+        value = values[str(r['bye'])]
+        data = dict(number=1, room='bye', values=values)
+        original = deepcopy(t)
+        for rank, score in [(2,71), (1,'72.001'), (1,76), (1,64)]:
+            value.update(rank=rank, scores=[score,72])
+            with self.assertRaises(ValueError):
+                mutate(t, 'correct_result', data)
+            self.assertEqual(t, original)
+        value.update(rank=1, scores=[66.25,72])
+        mutate(t, 'correct_result', data)
+        self.assertEqual(r['results']['bye'], values)
+        self.assertEqual(original['rounds'][1], t['rounds'][1])
+        self.settings(t, count=1, remove_draw=True)
+        mutate(t, 'next', dict(number=1))
+        open_playoff(t)
+        bracket = deepcopy(t['postseason'])
+        old = export(t, qualification_only=True)
+        value['scores'][0] = 68
+        mutate(t, 'correct_result', data)
+        self.assertEqual(bracket, t['postseason'])
+        self.assertNotEqual(old, export(t, qualification_only=True))
+
+    def test_corrected_high_low_inputs(self):
+        from app import bp_groups, draw
+        t = self.tournament(8)
+        t.update(format='BPF', rounds=[], high='all')
+        t['rounds'].append(draw(t))
+        r = self.confirm(t)
+        mutate(t, 'random_results', dict(number=1))
+        mutate(t, 'next', dict(number=1))
+        self.confirm(t)
+        mutate(t, 'random_results', dict(number=2))
+        prior = history(t)
+        values = deepcopy(r['results']['0'])
+        a,b = list(values.values())[:2]
+        a['rank'], b['rank'] = b['rank'], a['rank']
+        mutate(t, 'correct_result', dict(number=1, room=0, values=values))
+        self.assertEqual(history(t), prior)
+        expected = {row['id']:row['points'] for row in rankings(t)[0]}
+        with patch('app.bp_groups', wraps=bp_groups) as groups:
+            mutate(t, 'next', dict(number=2))
+            self.assertEqual(groups.call_args.args[1], expected)
+
     def test_rename_preserves_legacy_roster_entries(self):
         t = self.tournament()
         team = t['teams'][0]

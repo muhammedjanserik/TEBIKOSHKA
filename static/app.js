@@ -228,7 +228,47 @@ function warnings(){let r=t.rounds.at(-1),msgs=new Set();for(let old of t.rounds
 function roomJudges(r,i){
  return r.rooms[i].judges.map(id=>esc(r.judge_names?.[id]||judge(id))).join(', ');
 }
-function resultTable(r,positions){
+function historyPicker(selected=0){
+ if(playoffContext)return '';
+ const rounds=t.rounds.filter(r=>r.confirmed&&!r.editing&&(r!==t.rounds.at(-1)||t.status==='results'||t.qualification_summary_pending));
+ return rounds.length?`<select class="past-round" aria-label="Іріктеу раундын таңдау" onchange="if(this.value)pastRound(Number(this.value))">
+ <option value="">Өткен раундтар</option>${rounds.map(r=>`<option value="${r.number}" ${r.number===selected?'selected':''}>${r.number}-раунд</option>`).join('')}</select>`:'';
+}
+function pastRound(number){
+ const r=t.rounds[number-1];
+ shell(`<div class="playoff-actions">${historyPicker(number)}<button class="secondary" onclick="results(t.status==='active')">Рейтинг</button>
+ ${t.status==='active'?'<button class="secondary" onclick="round()">Раундқа оралу</button>':''}</div>
+ <h1>${number}-раунд · Нәтижелер</h1>${resultTable(r,P[t.format],true)}`);
+}
+function motionBalance(r,size){
+ const points=Array(size).fill(0);
+ let count=0;
+ r.rooms.forEach(({teams},i)=>{
+  const group=r.results[i];
+  if(!group||teams.length!==size||new Set(teams).size!==size||Object.keys(group).length!==size)return;
+  const entries=teams.map(id=>group[id]);
+  if(!entries.every(v=>Number.isInteger(v?.rank)&&v.rank>=1&&v.rank<=size&&
+     Array.isArray(v.scores)&&v.scores.length===2&&v.scores.every(x=>Number.isFinite(x)&&x>=0)))return;
+  if(new Set(entries.map(v=>v.rank)).size!==size)return;
+  entries.forEach((v,j)=>points[j]+=size-v.rank);
+  count++;
+ });
+ return {count,points};
+}
+function balanceModal(){
+ const labels=t.format==='BPF'?['АҮ','АО','ЖҮ','ЖО']:P.APF;
+ const rows=t.rounds.map(r=>{
+  const {count,points}=motionBalance(r,labels.length);
+  return `<tr><th scope="row">${r.number}-раунд${count<r.rooms.length?'<br><small>Аяқталмаған</small>':''}</th>
+   <td>${count}/${r.rooms.length}</td>${count?points.map(x=>`<td>${x}</td>`).join(''):`<td colspan="${labels.length}">Есеп жоқ</td>`}</tr>`;
+ }).join('');
+ modal(`<h2 id="balance-title">Қарар балансы</h2>
+ <div class="balance-scroll" tabindex="0"><table><thead><tr><th>Раунд</th><th>Есептелген ойындар</th>${labels.map(x=>`<th>${x}</th>`).join('')}</tr></thead>
+ <tbody>${rows}</tbody></table></div>
+ <p>Бұл көрсеткіш позициялар жинаған командалық ұпайларды көрсетеді. Оған командалардың күші мен төрешілік те әсер етеді.</p>`);
+ $('dialog').setAttribute('aria-labelledby','balance-title');
+}
+function resultTable(r,positions,past=false){
  const labels=['Кабинет',...positions,'Төрешілер','Нәтиже'];
  const keys=r.public_order??r.rooms.map((_,i)=>i);
  const games=r.bye!==null?[...keys,'bye']:keys;
@@ -236,23 +276,23 @@ function resultTable(r,positions){
   const bye=i==='bye',room=r.rooms[i],action=r.results[i]?'<span class="badge">Нәтиже сақталды</span>':'Енгізу →';
   const cells=bye?['Автожеңіс',teamName(r.bye)+' · Жеңіс',...positions.slice(1).map(()=>''),'—',action]:
     [esc(room.cabinet),...room.teams.map(teamName),roomJudges(r,i),action];
-  return `<tr class="clickable" tabindex="0" role="button" onclick="resultModal('${i}')" onkeydown="if(event.key==='Enter')resultModal('${i}')">
+  return `<tr class="clickable" tabindex="0" role="button" onclick="resultModal('${i}',${past?r.number:0})" onkeydown="if(event.key==='Enter')resultModal('${i}',${past?r.number:0})">
    ${cells.map((v,k)=>`<td data-label="${labels[k]}">${v}</td>`).join('')}</tr>`;
  }).join('');
  return `<div class="result-tools"><p>Нәтиже енгізу үшін рум жолын басыңыз.</p>
-  <button id="edit-draw" class="secondary" onclick="act('edit_draw',{number:${r.number}})">Жеребені өңдеу</button></div>
+  ${past?'':`<button id="edit-draw"  class="secondary" onclick="act('edit_draw',{number:${r.number}})">Жеребені өңдеу</button>`}</div>
   <div class="panel game-list"><table><thead><tr>${labels.map(p=>`<th>${p}</th>`).join('')}</tr></thead>
   <tbody>${rows}</tbody></table></div>`;
 }
 function round(){const section=playoffContext?.section;const r=t.rounds.at(-1),done=Object.keys(r.results).length===r.rooms.length+(r.bye!==null),positions=P[t.format];if(section&&r.confirmed){playoffResults(section,r,done);return}
 if(t.qualification_summary_pending&&!section){
- shell(`<h1>Іріктеу раундтары аяқталды</h1>${qualificationNav()}<button onclick="act('next',{number:${r.number}})">Іріктеу нәтижелерін шығару</button>`);
+ shell(`<h1>Іріктеу раундтары аяқталды</h1>${qualificationNav()}${historyPicker()}<button onclick="act('next',{number:${r.number}})">Іріктеу нәтижелерін шығару</button>`);
  return;
 }
 let body='';
 if(!r.confirmed||r.editing){let assigned=r.rooms.flatMap(x=>x.judges);body=`<p>Қатысушыларды позициялар арасында сүйреңіз. Бос төрешілерді румға апарыңыз.</p><div id="warnings" class="warning" ${warnings()?'':'hidden'}>${warnings()}</div><div class="draw-layout"><div class="panel rooms-panel">${r.rooms.map((room,ri)=>`<div class="room"><label>${roomLocked(ri)?'<small>Құрам бекітілген</small>':''}Кабинет<input name="cabinet${ri}" autocomplete="off" value="${esc(room.cabinet)}" onchange="t.rounds.at(-1).rooms[${ri}].cabinet=this.value;saveCabinet()"></label><div class="slots">${room.teams.map((id,pi)=>`<div class="slot" ondragover="event.preventDefault()" ondrop="event.preventDefault();dropTeam(${ri},${pi})"><small>${positions[pi]}</small>${teamCard(id,ri,pi)}</div>`).join('')}</div><div class="judgezone" data-room="${ri}" ondragover="event.preventDefault()" ondrop="dropJudge(${ri})"><small>Төрешілер</small>${room.judges.map(id=>judgeCard(id,true,ri)).join('')}${room.judges.length?'':`<button type="button" class="secondary assign-judge" onclick="assignJudgeModal(${ri})">Төреші таңдау</button>`}</div></div>`).join('')}${r.bye!==null?`<div class="panel">Автожеңіс: <b>${teamName(r.bye)}</b> · ${roundSpeakers(team(r.bye),r.number).map(esc).join(', ')}</div>`:''}</div><aside class="panel judges-sidebar"><h2>Бос төрешілер</h2><div class="judgezone free-judges" ondragover="event.preventDefault()" ondrop="dropJudge(-1)">${t.judges.filter(j=>!assigned.includes(j.id)).map(j=>judgeCard(j.id,false)).join('')||'<p>Барлық төреші тағайындалған.</p>'}</div><button onclick="judgeModal()">Төреші қосу</button><button class="secondary" onclick="modal(judgeList())">Төрешілерді өңдеу</button>${judgeImportButton()}</aside></div><nav>${!section&&state.qualification.redraw?'<button class="secondary" id="redraw">Жеребені қайта тастау</button>':'<span></span>'}<button id="confirm">Растау</button></nav>`;
  }else body=`${resultTable(r,positions)}<nav>${section?'':'<button class="secondary" onclick="results(true)">Ағымдағы рейтинг</button>'}<div class="round-result-actions"><button class="secondary" id="random-results">Рандом нәтижелер</button><button id="next" ${done?'':'disabled'}>${section?(r.rooms.length===1?'Жеңімпазды бекіту':'Келесі кезең →'):(r.number===t.count?'Іріктеу нәтижелерін шығару':'Келесі раунд →')}</button></div></nav>${done?'':'<p>Жалғастыру үшін барлық румның және автожеңістің нәтижелерін сақтаңыз.</p>'}`;
-shell(`${section?playoffNavigation():''}<div class="eyebrow">${section?playoffLabels[playoffContext.key]:`${t.format==='APF'?'АПФ':'БПФ'} · ${r.number} / ${t.count} іріктеу раунды`}</div><h1>${section?esc(r.name):r.number+'-раунд'} ${r.confirmed&&!r.editing?'· Нәтижелер':'· Жеребе'}</h1>${qualificationNav()}${body}${section?playoffBracket(section):''}`);if($('#redraw'))$('#redraw').onclick=async()=>{
+shell(`${section?playoffNavigation():''}<div class="eyebrow">${section?playoffLabels[playoffContext.key]:`${t.format==='APF'?'АПФ':'БПФ'} · ${r.number} / ${t.count} іріктеу раунды`}</div><h1>${section?esc(r.name):r.number+'-раунд'} ${r.confirmed&&!r.editing?'· Нәтижелер':'· Жеребе'}</h1>${qualificationNav()}${historyPicker()}${body}${section?playoffBracket(section):''}`);if($('#redraw'))$('#redraw').onclick=async()=>{
  if(!confirm('Осы раундтың жеребесі, қолмен ауыстырылған позициялар, кабинет нөмірлері және төреші тағайындаулары қайта құрылады. Растайсыз ба?'))return;
  if(cabinetSave&&!(await cabinetSave))return;
  if(!draftPending)await act('redraw',{number:r.number});
@@ -308,13 +348,14 @@ function parseScore(value){
  if(!match)return null;
  return BigInt(match[1])*100n+BigInt((match[2]||'').padEnd(2,'0'));
 }
-function resultModal(key){
- const r=t.rounds.at(-1),number=r.number,bye=key==='bye',apf=t.format==='APF';
+function resultModal(key,past=0){
+ const r=past?t.rounds[past-1]:t.rounds.at(-1),number=r.number,bye=key==='bye',apf=t.format==='APF';
  const ids=bye?[r.bye]:r.rooms[Number(key)].teams,old=r.results[key]||{};
  const scoreName=(id,i)=>`score${number}_${id}_${i}`;
- const [low,high]=[t.score_min??0,t.score_max];
+ const limits=past&&r.limits||t;
+ const [low,high]=[limits.score_min??0,limits.score_max];
  const range=`${low}–${high??'шектеусіз'}`;
- modal(`<h2>${bye?'Автожеңіс':esc(r.rooms[Number(key)].cabinet)+' кабинеті'}</h2>${bye?'':`<p class="game-judges"><b>Төрешілер</b> · ${roomJudges(r,key)}</p>`}<p>Спикер балдары ${esc(range)}</p><form id="result" autocomplete="off" novalidate>${!bye&&apf?`<label>Жеңімпаз<select name="winner" required><option value="">Таңдаңыз</option>${ids.map(id=>`<option value="${id}" ${old[id]?.rank===1?'selected':''}>${teamName(id)}</option>`).join('')}</select></label>`:''}<div class="result-teams">${ids.map((id,i)=>{const x=team(id),v=old[id];return `<section class="result-team"><b>${teamName(x.id)}</b><small>${bye?'Жеңіс':P[t.format][i]}</small>${!bye&&!apf?`<label>Ранг<select name="rank${id}" required><option value="">Таңдаңыз</option>${[1,2,3,4].map(n=>`<option value="${n}" ${v?.rank===n?'selected':''}>${n}</option>`).join('')}</select></label>`:''}<div class="score-fields">${roundSpeakers(x,number).map((s,j)=>`<label>${esc(s)}<input name="${scoreName(id,j)}" inputmode="decimal" required value="${v?scoreDisplay.format(v.scores[j]):''}"></label>`).join('')}</div></section>`}).join('')}</div><div class="result-actions"><p id="result-error" class="form-error" role="alert" aria-live="polite"></p><button>Сақтау</button>${bye?'':`<button type="button" id="by-score" class="secondary">${apf?'Балл бойынша жеңімпазды таңдау':'Балл бойынша ранг беру'}</button>`}<button type="button" class="secondary" onclick="this.closest('dialog').close()">Жабу</button></div></form>`);
+ modal(`<h2>${bye?'Автожеңіс':esc(r.rooms[Number(key)].cabinet)+' кабинеті'}</h2>${bye?'':`<p class="game-judges"><b>Төрешілер</b> · ${roomJudges(r,key)}</p>`}<p>Спикер балдары ${esc(range)}</p>${past&&t.postseason?'<p class="warning">Іріктеу рейтингі жаңарады. Плей-офф қатысушылары мен сеткасы өзгермейді.</p>':''}<form id="result"  autocomplete="off" novalidate>${!bye&&apf?`<label>Жеңімпаз<select name="winner" required><option value="">Таңдаңыз</option>${ids.map(id=>`<option value="${id}" ${old[id]?.rank===1?'selected':''}>${teamName(id)}</option>`).join('')}</select></label>`:''}<div class="result-teams">${ids.map((id,i)=>{const x=team(id),v=old[id];return `<section class="result-team"><b>${teamName(x.id)}</b><small>${bye?'Жеңіс':P[t.format][i]}</small>${!bye&&!apf?`<label>Ранг<select name="rank${id}" required><option value="">Таңдаңыз</option>${[1,2,3,4].map(n=>`<option value="${n}" ${v?.rank===n?'selected':''}>${n}</option>`).join('')}</select></label>`:''}<div class="score-fields">${roundSpeakers(x,number).map((s,j)=>`<label>${esc(s)}<input name="${scoreName(id,j)}" inputmode="decimal" required value="${v?scoreDisplay.format(v.scores[j]):''}"></label>`).join('')}</div></section>`}).join('')}</div><div class="result-actions"><p id="result-error" class="form-error" role="alert" aria-live="polite"></p><button>Сақтау</button>${bye?'':`<button type="button" id="by-score" class="secondary">${apf?'Балл бойынша жеңімпазды таңдау':'Балл бойынша ранг беру'}</button>`}<button type="button" class="secondary" onclick="this.closest('dialog').close()">Жабу</button></div></form>`);
  $('dialog').classList.add('result-dialog');$('dialog > button').remove();
  const form=$('#result'),rankSelects=[...form.querySelectorAll('select[name^=rank]')];
  const dialog=form.closest('dialog'),snapshot=()=>JSON.stringify([...new FormData(form)]),initial=snapshot();
@@ -369,10 +410,10 @@ function resultModal(key){
   ids.forEach(id=>values[id]={rank:bye?1:apf?(f.get('winner')===String(id)?1:2):Number(f.get('rank'+id)),
    scores:[0,1].map(i=>f.get(scoreName(id,i)).trim())});
   const save=form.querySelector('button');save.disabled=true;
-  try{await api('result',{number:r.number,room:key,values});$('dialog').close();await load()}catch(e){$('#result-error').textContent=e.message}finally{save.disabled=false}
+  try{await api(past?'correct_result':'result',{number:r.number,room:key,values});await load();$('dialog').close();if(past)pastRound(past)}catch(e){$('#result-error').textContent=e.message}finally{save.disabled=false}
  }
 }
-function results(interim=false){playoffContext=null;t=state.tournament;let [teams,speakers]=state.rankings,heads=Array.from({length:t.count},(_,i)=>`<th>${i+1}-раунд</th>`).join('');shell(`<div class="eyebrow">${esc(t.name)}</div><h1>${interim?'Ағымдағы рейтинг':'Турнир нәтижелері'}</h1>${interim?qualificationNav():''}<p>Тең ұпайлар ортақ орын алады. Брейк шегіндегі теңдік автоматты шешілмейді.</p><h2>Фракциялар рейтингі</h2><div class="panel scroll"><table><thead><tr><th>Орын</th><th>Фракция</th>${heads}<th>Командалық ұпай</th><th>Спикерлік балл</th></tr></thead><tbody>${teams.map(x=>`<tr><td>${x.place}</td><td>${teamName(x.id)}</td>${Array.from({length:t.count},(_,i)=>{let c=x.cells[i];return `<td>${roundBadge(c)}</td>`}).join('')}<td><b>${x.points}</b></td><td>${x.total}</td></tr>`).join('')}</tbody></table></div><h2>Спикерлер рейтингі</h2><div class="panel scroll"><table><thead><tr><th>Орын</th><th>Аты-жөні</th><th>Фракция</th>${heads}<th>Жалпы балл</th></tr></thead><tbody>${speakers.map(x=>`<tr><td>${x.place}</td><td>${esc(x.name)}</td><td>${teamName(x.team_id)}</td>${Array.from({length:t.count},(_,i)=>`<td>${x.cells[i]??'—'}</td>`).join('')}<td><b>${x.total}</b></td></tr>`).join('')}</tbody></table></div>${interim?'<button onclick="round()">Раундқа оралу</button>':`<div class="panel playoff-actions"><button onclick="downloadRatings()">Нәтижелерді жүктеу</button>${t.postseason?`<button class="secondary" onclick="render()">Плей-оффқа оралу</button>${Object.keys(t.postseason.sections).length&&Object.values(t.postseason.sections).every(section=>section.champion!==null)?'<button id="finish">Турнирді аяқтау</button>':''}`:'<button class="secondary" onclick="act(&quot;po_open&quot;)">Плей-офф жасау</button><button id="finish">Турнирді аяқтау</button>'}</div>`}`);if($('#finish'))$('#finish').onclick=finishModal}
+function results(interim=false){playoffContext=null;t=state.tournament;let [teams,speakers]=state.rankings,heads=Array.from({length:t.count},(_,i)=>`<th>${i+1}-раунд</th>`).join('');shell(`<div class="eyebrow">${esc(t.name)}</div><h1>${interim?'Ағымдағы рейтинг':'Турнир нәтижелері'}</h1>${interim?qualificationNav():''}${historyPicker()}<p>Тең ұпайлар ортақ орын алады. Брейк шегіндегі теңдік автоматты шешілмейді.</p><h2>Фракциялар рейтингі</h2><div class="panel scroll"><table><thead><tr><th>Орын</th><th>Фракция</th>${heads}<th>Командалық ұпай</th><th>Спикерлік балл</th></tr></thead><tbody>${teams.map(x=>`<tr><td>${x.place}</td><td>${teamName(x.id)}</td>${Array.from({length:t.count},(_,i)=>{let c=x.cells[i];return `<td>${roundBadge(c)}</td>`}).join('')}<td><b>${x.points}</b></td><td>${x.total}</td></tr>`).join('')}</tbody></table></div><h2>Спикерлер рейтингі</h2><div class="panel scroll"><table><thead><tr><th>Орын</th><th>Аты-жөні</th><th>Фракция</th>${heads}<th>Жалпы балл</th></tr></thead><tbody>${speakers.map(x=>`<tr><td>${x.place}</td><td>${esc(x.name)}</td><td>${teamName(x.team_id)}</td>${Array.from({length:t.count},(_,i)=>`<td>${x.cells[i]??'—'}</td>`).join('')}<td><b>${x.total}</b></td></tr>`).join('')}</tbody></table></div>${interim?'<button onclick="round()">Раундқа оралу</button>':`<div class="panel playoff-actions"><button onclick="downloadRatings()">Нәтижелерді жүктеу</button>${t.postseason?`<button class="secondary" onclick="render()">Плей-оффқа оралу</button>${Object.keys(t.postseason.sections).length&&Object.values(t.postseason.sections).every(section=>section.champion!==null)?'<button id="finish">Турнирді аяқтау</button>':''}`:'<button class="secondary" onclick="act(&quot;po_open&quot;)">Плей-офф жасау</button><button id="finish">Турнирді аяқтау</button>'}</div>`}<button class="balance-link" onclick="balanceModal()">Қарар балансы</button>`);if($('#finish'))$('#finish').onclick=finishModal}
 function downloadWorkbook(file){
  const bytes=Uint8Array.from(atob(file),c=>c.charCodeAt(0));
  if(bytes[0]!==80||bytes[1]!==75)throw Error('Excel файлын алу сәтсіз болды. Қайталап көріңіз.');

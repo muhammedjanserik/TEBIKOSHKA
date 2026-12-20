@@ -316,6 +316,9 @@ def qualification_access(t):
              redraw=bool(active and t['status']=='active' and current and not current['confirmed'] and not current['results']),
              minimum_count=max((r['number'] for r in rounds if r['results']),default=1))
 
+def round_limits(t):
+ return dict(score_min=t.get('score_min',0),score_max=t.get('score_max'))
+
 def qualification_settings(t,d):
  access=qualification_access(t)
  require((t['status']=='setup' and not access['locked']) or access['edit'],'Баптауларды өзгертуге болмайды')
@@ -337,6 +340,8 @@ def qualification_settings(t,d):
  outside=False
  if old_bounds!=new_bounds:
   for r in rounds:
+   if r is not rounds[-1] or t['status']=='results' or t.get('qualification_summary_pending'):
+    r.setdefault('limits',round_limits(t))
    outside |= any(not new_bounds[0]<=score<=new_bounds[1] for group in r['results'].values()
                   for result in group.values() for score in result['scores'])
  t.update(limits,name=d['name'].strip(),format=fmt,count=count,
@@ -555,10 +560,22 @@ def mutate(t,action,d):
    r.pop('editing',None)
    r['confirmed']=True
    r['judge_names']={str(x['id']):x['name'] for x in t['judges']}
- elif action=='result':
-  require(t['status']=='active' and t['rounds'] and not t.get('qualification_summary_pending')
-          and (t.get('playoff_result') or not t.get('postseason')),'Раунд нәтижелері құлыпталған')
-  r=t['rounds'][-1]
+ elif action in ('result','correct_result'):
+  correcting=action=='correct_result'
+  if correcting:
+   n=d.get('number')
+   require(not t.get('playoff_result') and not t.get('postseason',{}).get('direct')
+           and type(n) is int and 1<=n<=len(t['rounds'])
+           and (n<len(t['rounds']) or t['status']=='results' or t.get('qualification_summary_pending')),
+           'Өткен іріктеу раундын таңдаңыз')
+   r=t['rounds'][n-1]
+   require(str(d['room']) in r['results'],'Сақталған нәтиже жоқ')
+   limits=r.get('limits',t)
+  else:
+   require(t['status']=='active' and t['rounds'] and not t.get('qualification_summary_pending')
+           and (t.get('playoff_result') or not t.get('postseason')),'Раунд нәтижелері құлыпталған')
+   r=t['rounds'][-1]
+   limits=t
   require(r['confirmed'] and not r.get('editing') and r['number']==d['number'],'Раунд нәтижелері құлыпталған')
   key=str(d['room'])
   require(key in {str(i) for i in range(len(r['rooms']))} or (key=='bye' and r['bye'] is not None),'Рум табылмады')
@@ -577,7 +594,7 @@ def mutate(t,action,d):
    require(type(v.get('rank')) is int,'Рангті таңдаңыз')
    ranks.append(v['rank'])
    old=r['results'].get(key,{}).get(id_,{}).get('scores',[None,None])
-   normalized[id_]=dict(rank=v['rank'],scores=[result_score(score,before,t.get('score_min',0),t.get('score_max'))
+   normalized[id_]=dict(rank=v['rank'],scores=[result_score(score,before,limits.get('score_min',0),limits.get('score_max'))
                                               for score,before in zip(scores,old)])
   require(ranks==[1] if key=='bye' else sorted(ranks)==([1,2] if t['format']!='BPF' else [1,2,3,4]),
           'Жеңімпазды таңдаңыз немесе 1–4 рангтерін қайталамай енгізіңіз')
@@ -601,6 +618,7 @@ def mutate(t,action,d):
  elif action=='next':
   require(t['status']=='active' and not t.get('postseason'),'Іріктеу аяқталған')
   r=t['rounds'][-1]; require(d['number']==r['number'],'Келесі раунд бұрын жасалған'); require(r['confirmed'] and not r.get('editing') and complete(r),'Барлық нәтижені сақтаңыз')
+  r.setdefault('limits',round_limits(t))
   if len(t['rounds'])==t['count']:
    t['status']='results'
    t.pop('qualification_summary_pending',None)

@@ -147,3 +147,21 @@ main:has(.game-list) {max-width:1680px;padding-inline:clamp(12px,2vw,32px)}
  .game-list td:empty {display:none}
  .game-list td:last-child {border:0}
 }
+
+select.past-round{
+ appearance:none;width:auto;max-width:100%;margin:8px 0 14px;
+ border:0;border-radius:10px;padding:11px 38px 11px 16px;
+ font:inherit;font-weight:650;color:#5924a0;cursor:pointer;
+ background:#eee6fa url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%235924a0' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 14px center / 12px 8px;
+ transition:background-color .15s
+}
+select.past-round:hover{background-color:#e2d4f5}
+select.past-round:focus-visible{outline:2px solid #6d28d9;outline-offset:3px}
+button.balance-link{display:block;margin:12px 0 0 auto;padding:6px 0;background:transparent;color:#736680;font-size:14px;font-weight:500;text-decoration:underline;text-underline-offset:3px;box-shadow:none}
+.balance-scroll{max-height:50dvh;overflow:auto}
+.balance-scroll :is(td,th){padding:10px 6px;text-align:center;white-space:normal}
+.balance-scroll thead th{position:sticky;top:0;background:#f5f1fc}
+@media(max-width:560px){
+ .balance-scroll :is(td,th){padding:8px 3px;font-size:12px}
+ .balance-scroll th:nth-child(2){max-width:84px;overflow-wrap:anywhere}
+}
